@@ -232,7 +232,6 @@
     <string name="smart_ink_go">Llévame</string>
     <string name="smart_ink_there">Apaga «Capas de anotación», el primer interruptor. Para recuperarla, vuelve a encenderlo.</string>
     <string name="timer_stopwatch">Cronómetro</string>
-    <string name="timer_countdown">Cuenta atrás</string>
     <string name="timer_pause">Pausa</string>
     <string name="timer_resume">Seguir</string>
     <string name="timer_remove">Quitar</string>
@@ -249,6 +248,7 @@
     <string name="tool_case">Estuche</string>
     <string name="tool_compass">Compás</string>
     <string name="tool_numberline">Recta numérica</string>
+    <string name="numberline_clear">Borrar saltos</string>
     <string name="numberline_options">Opciones</string>
     <string name="numberline_hint">Dos dedos: acercar, alejar y mover</string>
     <string name="numberline_from_zero">Desde 0</string>

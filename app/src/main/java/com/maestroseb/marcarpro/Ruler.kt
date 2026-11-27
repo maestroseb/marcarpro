@@ -13,10 +13,8 @@ import androidx.core.graphics.ColorUtils
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -361,6 +359,10 @@ internal class RulerView(context: Context, private val onClose: () -> Unit) : Vi
             MotionEvent.ACTION_POINTER_UP -> if (pinching) {
                 pinchEnd()
                 zone = Zone.NONE
+            } else if (e.actionIndex == 0) {
+                // The first finger left while another stays (a palm, say): the gesture ends there, no jump.
+                zone = Zone.NONE
+                invalidate()
             }
             MotionEvent.ACTION_UP -> {
                 pinchEnd()

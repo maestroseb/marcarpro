@@ -72,6 +72,7 @@ internal class PanelTouch(context: Context) {
         if (current === this) current = null
         worker.removeCallbacks(pollSource)
         worker.post {
+            restoreUsb()
             for (id in areas.keys.toList()) remove(id)
             if (bound) runCatching { context.unbindService(connection) }
             bound = false
@@ -90,6 +91,38 @@ internal class PanelTouch(context: Context) {
 
     fun clearArea(id: Int) = worker.post { remove(id) }
 
+
+    // region The front USB while typing
+
+    private val usbPrefs = context.getSharedPreferences("panel_usb", Context.MODE_PRIVATE)
+
+    /**
+     * A text being typed over the PC: the front USB (the teacher's keyboard) goes to Android for
+     * as long as it lasts. Where it went before is kept (on disk too, should the app die meanwhile).
+     */
+    fun frontUsbToAndroid() = worker.post {
+        if (!available || external != true || usbPrefs.contains(KEY_WAS)) return@post
+        val reply = send(GET_USB, """{"type":"FRONT"}""") ?: return@post
+        val was = USB_SOURCE.find(reply)?.groupValues?.get(1) ?: return@post
+        if (was == "ANDROID") return@post
+        usbPrefs.edit().putString(KEY_WAS, was).commit()
+        send(SET_USB, """{"usbSource":"ANDROID","usbType":"FRONT"}""")
+        Log.i(TAG, "front USB $was -> ANDROID")
+    }
+
+    /** The text done: the front USB back where it was. */
+    fun frontUsbBack() = worker.post { restoreUsb() }
+
+    private fun restoreUsb() {
+        val was = usbPrefs.getString(KEY_WAS, null) ?: return
+        if (!available) return
+        // Forgotten only once it is back: a failed call is tried again on the next connection.
+        send(SET_USB, """{"usbSource":"$was","usbType":"FRONT"}""") ?: return
+        usbPrefs.edit().remove(KEY_WAS).commit()
+        Log.i(TAG, "front USB back to $was")
+    }
+
+    // endregion
 
     /** Asks which input the panel is showing; [done] runs on the worker thread with the raw reply. */
     fun querySource(done: (String?) -> Unit) = worker.post {
@@ -140,6 +173,8 @@ internal class PanelTouch(context: Context) {
             put(id, Rect(0, 0, 1, 1))
             remove(id)
         }
+        // A run that died while typing over the PC left the front USB on Android: back it goes.
+        restoreUsb()
         // Areas requested before the connection (or before a reconnection) are applied now.
         for ((id, r) in areas) put(id, r)
         worker.removeCallbacks(pollSource)
@@ -242,6 +277,10 @@ internal class PanelTouch(context: Context) {
         const val AREA_LOCK = 7721
         private val ALL_AREAS = AREA_INK..AREA_LOCK
         private const val REMOVE = "com.seewo.sdk.internal.command.touch.CmdRemoveNoTouchArea"
+        private const val GET_USB = "com.seewo.sdk.internal.command.device.CmdGetUsbSource"
+        private const val SET_USB = "com.seewo.sdk.internal.command.device.CmdSetUsbSource"
+        private const val KEY_WAS = "front_was"
+        private val USB_SOURCE = Regex("""source\\":\\"(\w+)""")
 
         private val RESULT = Regex("""\\"result\\":(-?\d+)""")
 

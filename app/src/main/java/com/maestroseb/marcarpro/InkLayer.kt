@@ -82,7 +82,9 @@ internal class InkLayer(private val drawInk: (Canvas, Stroke) -> Unit) {
         for (t in tiles) {
             screen.set(t.left.toFloat(), t.top.toFloat(), t.right.toFloat(), t.bottom.toFloat())
             inverse.mapRect(world, screen)
-            if (strokes.none { it !in skip && RectF.intersects(it.bounds, world) }) {
+            var any = false
+            for (s in strokes) if (s !in skip && touches(s, world)) { any = true; break }
+            if (!any) {
                 t.free() // nothing here any more: give the memory back
                 continue
             }
@@ -91,7 +93,7 @@ internal class InkLayer(private val drawInk: (Canvas, Stroke) -> Unit) {
             t.ink.setEmpty()
             c.withTranslation(-t.left.toFloat(), -t.top.toFloat()) {
                 withMatrix(camera) {
-                    for (s in strokes) if (s !in skip && RectF.intersects(s.bounds, world)) {
+                    for (s in strokes) if (s !in skip && touches(s, world)) {
                         drawInk(this, s)
                         place(s, camera)
                         t.inked(clip)
@@ -99,6 +101,16 @@ internal class InkLayer(private val drawInk: (Canvas, Stroke) -> Unit) {
                 }
             }
         }
+    }
+
+    private val reachBox = RectF()
+
+    /** Whether [s] shows anywhere in [area] (board units): a text's tails and accents count too. */
+    private fun touches(s: Stroke, area: RectF): Boolean {
+        if (s.tool != InkTool.TEXT) return RectF.intersects(s.bounds, area)
+        val r = s.size * TEXT_REACH
+        reachBox.set(s.bounds.left - r, s.bounds.top - r, s.bounds.right + r, s.bounds.bottom + r)
+        return RectF.intersects(reachBox, area)
     }
 
     /** Sets [clip] to where [s] shows on screen. A text's letters may reach a little past its block. */
@@ -153,13 +165,14 @@ internal class InkLayer(private val drawInk: (Canvas, Stroke) -> Unit) {
         screen.roundOut(clip)
         for (t in tiles) {
             if (!clip.intersects(t.left, t.top, t.right, t.bottom)) continue
-            val hasInk = strokes.any { it !in skip && RectF.intersects(it.bounds, dirty) }
+            var hasInk = false
+            for (s in strokes) if (s !in skip && touches(s, dirty)) { hasInk = true; break }
             if (t.bitmap == null && !hasInk) continue
             t.canvas().withTranslation(-t.left.toFloat(), -t.top.toFloat()) {
                 withClip(clip) {
                     drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     withMatrix(camera) {
-                        for (s in strokes) if (s !in skip && RectF.intersects(s.bounds, dirty)) drawInk(this, s)
+                        for (s in strokes) if (s !in skip && touches(s, dirty)) drawInk(this, s)
                     }
                 }
             }

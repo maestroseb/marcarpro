@@ -121,7 +121,6 @@ class OverlayService : Service() {
         private val OWN_WHITEBOARDS = setOf("com.smarttech.notebookplayer")
         /** Windows that come and go over any app (they don't mean the whiteboard was left). */
         private val PASSING_WINDOWS = setOf("com.android.systemui", "com.smart.inputmethod.latin", "android")
-        private const val SMART_INK = "com.smarttech.smartink"
         private const val SHARE_MENU_MAX_MS = 180_000L
         // A PDF page may be at most 14,400 points a side; images stay under 4096 px a side.
         private const val PDF_MAX_POINTS = 14000f
@@ -1175,10 +1174,13 @@ class OverlayService : Service() {
         closeRing()
         closeColors()
         canvas?.typing = true
+        // Over the PC the panel gives the front USB keyboard to Windows; while typing, to us.
+        panel?.frontUsbToAndroid()
         textEditor().open(x, y, text, color, size, sizeIndex, period, snap)
     }
 
     private fun onTextDone(d: TextEditor.Draft?) {
+        panel?.frontUsbBack()
         val ink = canvas ?: return
         ink.typing = false
         lastActivity = SystemClock.uptimeMillis()
@@ -1892,25 +1894,41 @@ class OverlayService : Service() {
         card.busy = kind
         val title = boardTitle()
         // Let the card show "Preparing…" before the drawing takes the main thread.
-        handler.post {
-            val pdf = android.graphics.pdf.PdfDocument()
-            lists.forEachIndexed { i, list ->
-                val area = ink.exportArea(list) ?: return@forEachIndexed
-                // One point per screen pixel (the page fits any screen or sheet); huge boards are scaled down.
-                val scale = minOf(1f, PDF_MAX_POINTS / maxOf(area.width(), area.height()))
-                val info = android.graphics.pdf.PdfDocument.PageInfo.Builder(
-                    (area.width() * scale).toInt().coerceAtLeast(1), (area.height() * scale).toInt().coerceAtLeast(1), i + 1,
-                ).create()
-                val page = pdf.startPage(info)
-                ink.drawExport(page.canvas, list, area, scale)
-                pdf.finishPage(page)
+        // One page per turn of the main thread: the ink and the orb keep answering in between.
+        val pdf = android.graphics.pdf.PdfDocument()
+        val name = ShareFiles.fileName(title, "pdf")
+        fun page(i: Int) {
+            if (i == lists.size) {
+                io.execute {
+                    val uri = runCatching {
+                        ShareFiles.save(this, name, PDF_MIME) { out -> try { pdf.writeTo(out) } finally { pdf.close() } }
+                    }.getOrNull()
+                    handler.post { shared(kind, uri, name) }
+                }
+                return
             }
-            val name = ShareFiles.fileName(title, "pdf")
-            io.execute {
-                val uri = ShareFiles.save(this, name, PDF_MIME) { out -> try { pdf.writeTo(out) } finally { pdf.close() } }
-                handler.post { shared(kind, uri, name) }
+            val ok = runCatching {
+                val list = lists[i]
+                ink.exportArea(list)?.let { area ->
+                    // One point per screen pixel (the page fits any screen or sheet); huge boards are scaled down.
+                    val scale = minOf(1f, PDF_MAX_POINTS / maxOf(area.width(), area.height()))
+                    val info = android.graphics.pdf.PdfDocument.PageInfo.Builder(
+                        (area.width() * scale).toInt().coerceAtLeast(1), (area.height() * scale).toInt().coerceAtLeast(1), i + 1,
+                    ).create()
+                    val p = pdf.startPage(info)
+                    ink.drawExport(p.canvas, list, area, scale)
+                    pdf.finishPage(p)
+                }
+            }.onFailure { android.util.Log.w("MarcarShare", "PDF page ${i + 1} failed", it) }.isSuccess
+            if (ok) {
+                handler.post { page(i + 1) }
+            } else {
+                pdf.close()
+                shared(kind, null, name)
             }
         }
+        // Let the card show "Preparing…" before the drawing takes the main thread.
+        handler.post { page(0) }
     }
 
     /** The PDF is in Downloads: on to the teacher's Drive or to the USB stick. */
@@ -2793,7 +2811,7 @@ class OverlayService : Service() {
                 )
             }
         }
-        if (runCatching { packageManager.getPackageInfo(SMART_INK, 0) }.isSuccess) {
+        if (runCatching { packageManager.getPackageInfo(SmartInk.SMART_INK, 0) }.isSuccess) {
             // SMART's own annotation pops up over the apps: no app can pause it, its settings
             // (Settings › SMART › Annotation) can't be opened by another app and can't be read
             // by accessibility, so the teacher is taken there. Opened once = done.
@@ -2969,7 +2987,8 @@ class OverlayService : Service() {
         f.view.visibility = View.GONE
         runCatching { wm.updateViewLayout(f.view, f.params) }
         panel?.clearArea(PanelTouch.AREA_LOCK)
-        showControls(true)
+        // Over SMART's own whiteboard the controls stay aside, as they were before the lock.
+        showControls(!asideForWhiteboard)
         toast(R.string.lock_off)
     }
 

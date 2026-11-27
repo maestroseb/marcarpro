@@ -179,7 +179,18 @@ internal class CompassView(
         points[count++] = y
     }
 
-    private fun radiusLabel() = String.format(Locale.getDefault(), "r = %.1f cm", radius / pxPerCm)
+    // Written again only when the tenth of a centimetre changes, not on every move.
+    private var labelTenths = Int.MIN_VALUE
+    private var labelText = ""
+
+    private fun radiusLabel(): String {
+        val tenths = (radius / pxPerCm * 10).roundToInt()
+        if (tenths != labelTenths) {
+            labelTenths = tenths
+            labelText = String.format(Locale.getDefault(), "r = %.1f cm", tenths / 10f)
+        }
+        return labelText
+    }
 
     override fun onDraw(canvas: Canvas) {
         // The arc being drawn, under the compass, as it will be in ink.
@@ -360,6 +371,8 @@ internal class CompassView(
                         show(radiusLabel())
                     }
                     Zone.DRAW -> {
+                        // Back within one turn: each circle starts afresh, however many came before.
+                        angle = atan2(sin(angle), cos(angle))
                         count = 0
                         swept = 0f
                         addPoint(px, py)
@@ -399,8 +412,9 @@ internal class CompassView(
                 }
                 zone == Zone.DRAW -> {
                     // Round the circle from where the pencil is to where the hand is, in small steps.
-                    var d = atan2(e.y - c0, e.x - c0) - angle
-                    d = ((d + 3 * PI) % (2 * PI) - PI).toFloat()
+                    // The shortest way round (a remainder would go wrong once the angle passed a turn).
+                    val raw = atan2(e.y - c0, e.x - c0) - angle
+                    var d = atan2(sin(raw), cos(raw))
                     // Once round, no further: a second turn would only thicken the line.
                     val room = (2 * PI).toFloat() - abs(swept)
                     if (abs(d) > room) d = if (d > 0) room else -room
@@ -422,6 +436,13 @@ internal class CompassView(
             MotionEvent.ACTION_POINTER_UP -> if (pinching) {
                 pinchEnd()
                 zone = Zone.NONE
+            } else if (e.actionIndex == 0) {
+                // The first finger left while another stays (a palm, say): the gesture ends there, no jump.
+                // What the pencil drew until then is kept.
+                if (zone == Zone.DRAW) commit()
+                if (zone == Zone.OPEN || zone == Zone.DRAW || zone == Zone.SIZE) settleLabel()
+                zone = Zone.NONE
+                invalidate()
             }
             MotionEvent.ACTION_UP -> {
                 pinchEnd()
@@ -433,7 +454,8 @@ internal class CompassView(
             }
             MotionEvent.ACTION_CANCEL -> {
                 pinchEnd()
-                if (zone == Zone.DRAW) commit()
+                // Taken away by the system: an arc half drawn is not left as ink.
+                if (zone == Zone.DRAW) { count = 0; swept = 0f }
                 settleLabel()
                 zone = Zone.NONE
                 invalidate()

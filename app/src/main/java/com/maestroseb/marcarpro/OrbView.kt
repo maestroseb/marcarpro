@@ -288,7 +288,9 @@ internal class OrbitLayout(
         val n = list.size
         val margin = satSize / 2f + dp(8f)
         val labelRoom = dp(26f)
-        val at = { base: Double -> (0 until n).map { j -> base + (j - (n - 1) / 2.0) * step } }
+        // Mirrored on the left half, as the ring is: the same order from top to bottom on both sides.
+        val dir = if (cos(a) > 0) -1 else 1
+        val at = { base: Double -> (0 until n).map { j -> base + dir * (j - (n - 1) / 2.0) * step } }
         // Each tool and its name inside the screen (a long name sticks out further than its tool).
         val fits = { base: Double ->
             at(base).withIndex().all { (j, ang) ->
@@ -436,16 +438,19 @@ internal class OrbitLayout(
         } else {
             // Fan out towards the middle of the screen; turn the fan until every tool is on screen.
             val toCentre = atan2((sh / 2f - cy).toDouble(), (sw / 2f - cx).toDouble())
+            // Fanning right (the orb on the left) the turn goes the other way: a mirror image, so
+            // each tool keeps its height (the first at the bottom) whichever side the orb is on.
+            val dir = if (cos(toCentre) > 0) -1 else 1
             val onScreen = { base: Double ->
                 (0 until n).all { i ->
-                    val a = base + (if (n > 1) (i / (n - 1.0) - 0.5) * FAN_SPAN else 0.0)
+                    val a = base + dir * (if (n > 1) (i / (n - 1.0) - 0.5) * FAN_SPAN else 0.0)
                     val x = cx + cos(a) * r
                     val y = cy + sin(a) * r
                     x in margin..(sw - margin) && y in margin..(sh - margin - labelRoom)
                 }
             }
             val base = FAN_TURNS.map { toCentre + it }.firstOrNull(onScreen) ?: toCentre
-            for (i in 0 until n) angles[i] = base + (if (n > 1) (i / (n - 1.0) - 0.5) * FAN_SPAN else 0.0)
+            for (i in 0 until n) angles[i] = base + dir * (if (n > 1) (i / (n - 1.0) - 0.5) * FAN_SPAN else 0.0)
             doneAngle = base
             doneDistance = DONE_FAN_DP
         }
@@ -1230,6 +1235,25 @@ internal class SatelliteView(context: Context, val item: RingItem) : View(contex
         canvas.drawText(item.label, labelX - labelWidth / 2f, baseline, labelPaint)
     }
 
+    /**
+     * Only its circle and its name take a touch: the view is a wider box (the name is long), and a
+     * corner of it must not steal a tap meant for the neighbour's circle underneath.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && !hits(e.x, e.y)) return false
+        return super.dispatchTouchEvent(e)
+    }
+
+    private fun hits(x: Float, y: Float): Boolean {
+        val cx = width / 2f
+        val cy = size / 2f + dp(4f)
+        if (hypot(x - cx, y - cy) <= size / 2f + dp(HIT_SLACK_DP)) return true
+        val top = cy + size / 2f - dp(4f)
+        val labelX = cx + labelShift
+        return x in (labelX - pillHalf)..(labelX + pillHalf) && y in top..(top + pillH)
+    }
+
     override fun setPressed(pressed: Boolean) {
         if (pressed != isPressed) spring?.press(pressed)
         super.setPressed(pressed)
@@ -1242,6 +1266,8 @@ internal class SatelliteView(context: Context, val item: RingItem) : View(contex
         const val SIZE_DP = 46f
         /** The icon on that disc. */
         const val ICON_DP = 26f
+        /** A touch this far outside the disc still counts as on it (a finger is broad). */
+        const val HIT_SLACK_DP = 8f
         /** The zip runs over the top of a drawer's disc, between these angles (degrees, 0 = right). */
         private const val ZIP_FROM = 215f
         private const val ZIP_TO = 325f

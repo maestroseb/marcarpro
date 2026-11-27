@@ -61,11 +61,17 @@ internal class PanelCrop(private val context: Context) {
     }
 
     /** One of the Crop's own texts in the panel's language (to recognise its buttons and dialogs). */
-    fun label(name: String): String? = runCatching {
-        val res = context.packageManager.getResourcesForApplication(PACKAGE)
-        @Suppress("DiscouragedApi") // another app's resource: only its name is known
-        res.getString(res.getIdentifier(name, "string", PACKAGE))
-    }.getOrNull()
+    fun label(name: String): String? {
+        // Looked up once: while the Crop is open this is asked several times a second.
+        labels[name]?.let { return it }
+        return runCatching {
+            val res = context.packageManager.getResourcesForApplication(PACKAGE)
+            @Suppress("DiscouragedApi") // another app's resource: only its name is known
+            res.getString(res.getIdentifier(name, "string", PACKAGE))
+        }.getOrNull()?.also { labels[name] = it }
+    }
+
+    private val labels = HashMap<String, String>()
 
     /** The panel's cut-outs saved since [sinceMs] (wall clock), oldest first. */
     fun savedSince(sinceMs: Long): List<Uri> {

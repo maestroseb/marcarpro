@@ -384,9 +384,17 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     }
 
     // Puts the first line on its row of the ruling.
+    // The first line's baseline for this size and ruling, measured once (not on every drag move).
+    private var firstFor = -1f to -1f
+    private var firstAt = 0f
+
     private fun onRow() {
         val row = snap ?: return
-        val first = TextBody(context, "x", size, period).firstBaseline
+        if (firstFor.first != size || firstFor.second != period) {
+            firstAt = TextBody(context, "x", size, period).firstBaseline
+            firstFor = size to period
+        }
+        val first = firstAt
         y = row(y + first) - first
     }
 
@@ -647,8 +655,20 @@ private class TextSpot(context: Context) : View(context) {
     private var downY = 0f
     private var dragging = false
 
+    // What the current layout was made for: a drag that changes none of it keeps it.
+    private var shownText: String? = null
+    private var shownSize = 0f
+    private var shownPeriod = 0f
+    private var shownWrap = 0f
+
     fun show(text: String, size: Float, color: Int, period: Float = 0f, wrap: Float = 0f) {
-        val b = TextBody(context, text, size, period, wrap).also { it.paint.color = color }
+        val same = body != null && text == shownText && size == shownSize && period == shownPeriod && abs(wrap - shownWrap) < 1f
+        val b = if (same) body!! else TextBody(context, text, size, period, wrap)
+        b.paint.color = color
+        shownText = text
+        shownSize = size
+        shownPeriod = period
+        shownWrap = wrap
         body = b
         boxWidth = (b.width + 2 * pad).toInt() + size.toInt() / 2 // room for the next letter
         // The school letter's tails may hang below its last row.

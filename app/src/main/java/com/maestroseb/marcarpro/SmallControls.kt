@@ -107,7 +107,7 @@ internal class MiniOrbView(context: Context, iconRes: Int, badgeRes: Int = 0) : 
  * closes, the board clears.
  */
 @SuppressLint("ViewConstructor")
-internal open class TrashView(context: Context, iconRes: Int = R.drawable.ic_trash, private val accent: Int = OrbStyle.DANGER) : View(context) {
+internal class TrashView(context: Context, iconRes: Int = R.drawable.ic_trash, private val accent: Int = OrbStyle.DANGER) : View(context) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1f) }
     private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

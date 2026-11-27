@@ -6,7 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -93,8 +92,12 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
     private val path = Path()
     private val r = RectF()
 
-    private val optionsLabel = context.getString(R.string.numberline_options)
+    private val optionsText = context.getString(R.string.numberline_options) + "  ▾"
+    private val optionsW = chipText.measureText(optionsText) + dp(30f)
+    private val clearText = context.getString(R.string.numberline_clear)
+    private val clearW = chipText.measureText(clearText) + dp(30f)
     private val hintText = context.getString(R.string.numberline_hint)
+    private val hintW = hint.measureText(hintText)
     private val choices = listOf(
         listOf(context.getString(R.string.numberline_from_zero) to (Choice.NEGATIVES to false), context.getString(R.string.numberline_negatives) to (Choice.NEGATIVES to true)),
         listOf(context.getString(R.string.numberline_whole) to (Choice.DECIMALS to false), context.getString(R.string.numberline_decimals) to (Choice.DECIMALS to true)),
@@ -129,7 +132,12 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
     private fun steps() {
         val raw = dp(LABEL_GAP_DP) / per
         val e = 10.0.pow(floor(log10(raw)))
-        major = listOf(1.0, 2.0, 5.0, 10.0).map { it * e }.first { it >= raw * 0.999 }
+        major = when {
+            e >= raw * 0.999 -> e
+            2 * e >= raw * 0.999 -> 2 * e
+            5 * e >= raw * 0.999 -> 5 * e
+            else -> 10 * e
+        }
         val mant = (major / 10.0.pow(floor(log10(major) + 1e-9))).roundToInt()
         val sub = when (mant) { 2 -> major / 2; 5 -> major / 5; else -> major }
         minor = if (sub * per >= dp(9f)) sub else major
@@ -137,10 +145,16 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
 
     private fun snap(x: Float) = clean((vOf(x) / minor).roundToLong() * minor)
 
+    // Each value written once: the same numbers are drawn on every frame of a slide.
+    private val written = HashMap<Long, String>()
+
     private fun fmt(v: Double): String {
+        val k = key(v)
+        written[k]?.let { return it }
+        if (written.size > FMT_CACHE) written.clear()
         val r = abs(v)
         val s = BigDecimal(r).setScale(3, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.', ',')
-        return if (v < -1e-9) "−$s" else s
+        return (if (v < -1e-9) "−$s" else s).also { written[k] = it }
     }
 
     private fun jumpText(a: Double, b: Double) = (if (b > a) "+" else "−") + fmt(abs(b - a))
@@ -341,9 +355,9 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         canvas.restore()
 
         // Chips: Options at the left; 0, ▶ and ✕ at the right; the hint between them if there is room.
-        chipRects.clear()
-        val optW = chipText.measureText("$optionsLabel  ▾") + dp(30f)
-        chip(canvas, left0 + dp(14f), chipY, optW, "$optionsLabel  ▾", menu, Hit.OPTIONS)
+        chipCount = 0
+        val optW = optionsW
+        chip(canvas, left0 + dp(14f), chipY, optW, optionsText, menu, Hit.OPTIONS)
         val closeX = right0 - dp(14f) - dp(40f)
         val playX = closeX - dp(8f) - dp(48f)
         val zeroX = playX - dp(8f) - dp(48f)
@@ -352,8 +366,14 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         playGlyph(canvas, playX + dp(24f), chipY)
         chip(canvas, closeX, chipY, dp(40f), "", false, Hit.CLOSE)
         closeGlyph(canvas, closeX + dp(20f), chipY)
-        val hintRoom = zeroX - (left0 + dp(14f) + optW)
-        if (hintRoom > hint.measureText(hintText) + dp(24f)) {
+        // Clearing the jumps, only while there are some.
+        var rowLeft = zeroX
+        if (jumps.isNotEmpty()) {
+            rowLeft = zeroX - dp(8f) - clearW
+            chip(canvas, rowLeft, chipY, clearW, clearText, false, Hit.CLEAR)
+        }
+        val hintRoom = rowLeft - (left0 + dp(14f) + optW)
+        if (hintRoom > hintW + dp(24f)) {
             hint.color = Chrome.hint
             canvas.drawText(hintText, left0 + dp(14f) + optW + hintRoom / 2, chipY - (hint.descent() + hint.ascent()) / 2, hint)
         }
@@ -457,15 +477,22 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
 
     // region Chips and the options
 
-    private enum class Hit { OPTIONS, ZERO, PLAY, CLOSE, CHOICE }
+    private enum class Hit { OPTIONS, ZERO, PLAY, CLOSE, CHOICE, CLEAR }
 
-    private class ChipRect(val rect: RectF, val hit: Hit, val choice: Pair<Choice, Boolean>? = null)
+    private class ChipRect(val rect: RectF = RectF(), var hit: Hit = Hit.CLOSE, var choice: Pair<Choice, Boolean>? = null)
 
-    private val chipRects = ArrayList<ChipRect>()
+    // The chips drawn this frame: a few kept objects, refilled on every frame (none made per frame).
+    private val chipRects = Array(MAX_CHIPS) { ChipRect() }
+    private var chipCount = 0
     private var menu = false
+    private val menuRect = RectF()
 
     private fun chip(canvas: Canvas, x: Float, cy: Float, w: Float, text: String, on: Boolean, hit: Hit, choice: Pair<Choice, Boolean>? = null) {
-        val rr = RectF(x, cy - dp(17f), x + w, cy + dp(17f))
+        val c = chipRects[chipCount++]
+        c.hit = hit
+        c.choice = choice
+        val rr = c.rect
+        rr.set(x, cy - dp(17f), x + w, cy + dp(17f))
         fill.color = if (on) OrbStyle.TEAL else Chrome.surface
         Chrome.shade(fill, dp(5f), dp(1.5f))
         canvas.drawRoundRect(rr, dp(17f), dp(17f), fill)
@@ -475,7 +502,6 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
             chipText.color = if (on) 0xFFFFFFFF.toInt() else Chrome.text
             canvas.drawText(text, rr.centerX(), cy - (chipText.descent() + chipText.ascent()) / 2, chipText)
         }
-        chipRects.add(ChipRect(rr, hit, choice))
     }
 
     private fun playGlyph(canvas: Canvas, cx: Float, cy: Float) {
@@ -496,13 +522,16 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         canvas.drawLine(cx + g, cy - g, cx - g, cy + g, stroke)
     }
 
+    private val menuW: Float by lazy {
+        choices.maxOf { row -> row.sumOf { (chipText.measureText(it.first) + dp(30f)).toDouble() }.toFloat() + dp(6f) } + dp(24f)
+    }
+
     /** The options, in a card above the strip: two switches of two, the chosen one in teal. */
     private fun drawMenu(canvas: Canvas) {
         val gap = dp(6f)
-        val rowsW = choices.map { row -> row.sumOf { (chipText.measureText(it.first) + dp(30f)).toDouble() }.toFloat() + gap }
-        val cw = rowsW.max() + dp(24f)
         val top = stripTop - dp(118f)
-        r.set(left0 + dp(10f), top, left0 + dp(10f) + cw, top + dp(108f))
+        r.set(left0 + dp(10f), top, left0 + dp(10f) + menuW, top + dp(108f))
+        menuRect.set(r)
         fill.color = Chrome.surface
         Chrome.shade(fill, dp(10f), dp(3f))
         canvas.drawRoundRect(r, dp(16f), dp(16f), fill)
@@ -543,10 +572,13 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
     private var pinchV = 0f
 
     private fun local(x: Float, y: Float) = (x - this.x) to (y - this.y)
-    private fun chipAt(x: Float, y: Float) = chipRects.lastOrNull { it.rect.contains(x, y) }
+    private fun chipAt(x: Float, y: Float): ChipRect? {
+        for (i in chipCount - 1 downTo 0) if (chipRects[i].rect.contains(x, y)) return chipRects[i]
+        return null
+    }
     private fun onStrip(x: Float, y: Float) = x in left0..right0 && y in stripTop..stripBottom
     private fun onLine(x: Float, y: Float) = x in (x0 - dp(24f))..(x1 + dp(24f)) && y in (lineY - dp(58f))..(lineY + dp(46f))
-    private fun onMenu(x: Float, y: Float) = menu && x in left0..(left0 + dp(400f)) && y in (stripTop - dp(118f))..stripTop
+    private fun onMenu(x: Float, y: Float) = menu && menuRect.contains(x, y)
 
     private fun zoneAt(x: Float, y: Float): Zone = when {
         chipAt(x, y) != null -> Zone.CHIP
@@ -586,11 +618,14 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
     private fun movePinch(ax: Float, bx: Float) {
         if (!pinching || abs(bx - ax) < dp(20f)) return
         // Each finger keeps the number it took: spread = closer, together = farther, both = slide.
-        val p = (bx - ax) / (pinchB - pinchA)
-        if (p <= 0) return
-        val nlo = pinchA - (ax - x0) / p
-        val nhi = nlo + (x1 - x0) / p
-        if (nhi - nlo < minSpan() || nhi - nlo > MAX_SPAN) return
+        // At the zoom's end the scale holds and the middle still slides (a refusal froze both).
+        val raw = (bx - ax) / (pinchB - pinchA)
+        if (raw <= 0) return
+        val w = (x1 - x0).toDouble()
+        val p = raw.coerceIn(w / MAX_SPAN, w / minSpan())
+        val m0 = (ax + bx) / 2
+        val nlo = (pinchA + pinchB) / 2 - (m0 - x0) / p
+        val nhi = nlo + w / p
         val (a, b) = limit(nlo, nhi)
         lo = a
         hi = b
@@ -637,7 +672,8 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
                 lastY = e.rawY
                 downX = e.x
                 when (zone) {
-                    Zone.CHIP -> chipDown = chipAt(e.x, e.y)
+                    // A copy: the chips are refilled on every frame.
+                    Zone.CHIP -> chipDown = chipAt(e.x, e.y)?.let { ChipRect(RectF(it.rect), it.hit, it.choice) }
                     Zone.JUMP -> {
                         if (menu) menu = false
                         val v = snap(e.x)
@@ -672,11 +708,20 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
             MotionEvent.ACTION_POINTER_UP -> if (pinching) {
                 endPinch()
                 zone = Zone.NONE
+            } else if (e.actionIndex == 0) {
+                // The first finger left, another stays (a palm, say): no jump to it, no tool sliding off.
+                dragFrom = null
+                chipDown = null
+                zone = Zone.NONE
+                invalidate()
             }
             MotionEvent.ACTION_UP -> {
                 endPinch()
                 when (zone) {
-                    Zone.CHIP -> chipDown?.takeIf { chipAt(e.x, e.y) === it }?.let { tap(it) }
+                    // Matched by what it is, not the object: the chips are rebuilt on every frame.
+                    Zone.CHIP -> chipDown?.let { d ->
+                        chipAt(e.x, e.y)?.takeIf { it.hit == d.hit && it.choice == d.choice }?.let { tap(it) }
+                    }
                     Zone.JUMP -> {
                         val a = dragFrom
                         if (a != null) {
@@ -687,6 +732,8 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
                                 }
                             } else if (a != dragTo) {
                                 jumps.add(Jump(a, dragTo, SystemClock.uptimeMillis(), false))
+                                // The oldest go once there are many: the line stays readable and quick.
+                                while (jumps.size > MAX_JUMPS) jumps.removeAt(0)
                             }
                         }
                     }
@@ -718,6 +765,11 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
                 jumps.forEachIndexed { i, j -> j.t0 = t + i * (HOP_MS + COUNT_PAUSE_MS).toLong(); j.landed = false }
             }
             Hit.CLOSE -> { menu = false; onClose() }
+            Hit.CLEAR -> {
+                menu = false
+                jumps.clear()
+                pops.clear()
+            }
             Hit.CHOICE -> {
                 val (what, on) = c.choice ?: return
                 menu = false
@@ -750,6 +802,9 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         const val SLIDE_MS = 320f
         const val FLING_TAU_MS = 380f
         const val FLING_MIN = 0.35f
+        const val MAX_JUMPS = 20
+        const val MAX_CHIPS = 12
+        const val FMT_CACHE = 400
         const val ARROW_L_DP = 14f
         const val ARROW_W_DP = 7f
         const val LANE_DP = 28f

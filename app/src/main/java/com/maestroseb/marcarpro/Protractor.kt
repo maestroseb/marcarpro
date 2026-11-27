@@ -19,14 +19,6 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * The protractor: a clear sheet in the controls' material (white, a graphite hairline) lying on the
- * board, with a degree scale both ways, a measuring arm in the pen's blue and its angle in a pill.
- * It is a view of its own over the ink: moving and turning it only changes its transform (the
- * board is never repainted). It answers only where it is held (the centre plate, the arm's knob,
- * the chips under it, two fingers to resize and turn it); a pen anywhere else on it writes, as on a
- * real one, and a stroke started against its edge follows it ([guideFor]).
- */
-/**
  * The "turn" sign on the maths tools' chips: an open circle going clockwise, three quarters round
  * from the right, and a solid arrowhead at its top pointing the way it turns.
  */
@@ -34,7 +26,8 @@ internal fun drawTurnGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, strok
     canvas.drawArc(cx - r, cy - r, cx + r, cy + r, 10f, 252f, false, stroke)
     val tipX = cx + arrow * 0.75f
     val y = cy - r
-    val path = Path()
+    val path = turnHead
+    path.rewind()
     path.moveTo(tipX, y)
     path.lineTo(tipX - arrow, y - arrow * 0.72f)
     path.lineTo(tipX - arrow, y + arrow * 0.72f)
@@ -42,6 +35,14 @@ internal fun drawTurnGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, strok
     head.color = stroke.color
     canvas.drawPath(path, head)
 }
+
+/** The turn sign's arrowhead, made again in place (drawing is on the main thread only). */
+private val turnHead = Path()
+
+/** Every degree's cosine, sine and number, worked out once for the protractor's scale. */
+private val DEG_COS = FloatArray(181) { cos(Math.toRadians(it.toDouble())).toFloat() }
+private val DEG_SIN = FloatArray(181) { sin(Math.toRadians(it.toDouble())).toFloat() }
+private val DEG_TEXT = Array(181) { it.toString() }
 
 /**
  * A maths tool lying on the board (protractor, ruler): a view of its own over the ink, which the
@@ -63,6 +64,14 @@ internal interface MathTool {
 }
 
 @SuppressLint("ViewConstructor")
+/**
+ * The protractor: a clear sheet in the controls' material (white, a graphite hairline) lying on the
+ * board, with a degree scale both ways, a measuring arm in the pen's blue and its angle in a pill.
+ * It is a view of its own over the ink: moving and turning it only changes its transform (the
+ * board is never repainted). It answers only where it is held (the centre plate, the arm's knob,
+ * the chips under it, two fingers to resize and turn it); a pen anywhere else on it writes, as on a
+ * real one, and a stroke started against its edge follows it ([guideFor]).
+ */
 internal class ProtractorView(context: Context, private val onClose: () -> Unit) : View(context), MathTool {
     override val view: View get() = this
     private enum class Zone { NONE, MOVE, ARM, TURN, FLIP, CLOSE }
@@ -197,12 +206,11 @@ internal class ProtractorView(context: Context, private val onClose: () -> Unit)
         val lx = pt[0]
         val ly = pt[1]
         val d = hypot(lx - ox, ly - oy)
-        val out = dp(GUIDE_OUT_DP)
         val reach = radius + dp(EDGE_REACH_DP)
         val against = radius + dp(PEN_GAP_DP)
         val cx = ox
         val cy = oy
-        if (ly <= oy + dp(2f) && d >= radius - dp(EDGE_IN_DP) && d <= reach + out) {
+        if (ly <= oy + dp(2f) && d >= radius - dp(EDGE_IN_DP) && d <= reach) {
             return { px, py, o ->
                 toLocal(px, py)
                 val a = atan2((pt[1] - cy).toDouble(), (pt[0] - cx).toDouble())
@@ -210,7 +218,7 @@ internal class ProtractorView(context: Context, private val onClose: () -> Unit)
             }
         }
         val bottom = oy + band
-        if (lx in (ox - radius)..(ox + radius) && ly >= bottom - dp(EDGE_IN_DP) && ly <= bottom + dp(EDGE_REACH_DP) + out) {
+        if (lx in (ox - radius)..(ox + radius) && ly >= bottom - dp(EDGE_IN_DP) && ly <= bottom + dp(EDGE_REACH_DP)) {
             val lineY = bottom + dp(PEN_GAP_DP)
             return { px, py, o ->
                 toLocal(px, py)
@@ -239,9 +247,8 @@ internal class ProtractorView(context: Context, private val onClose: () -> Unit)
         outer.color = Chrome.text
         inner.color = Chrome.hint
         for (d in 0..180) {
-            val a = Math.toRadians(d.toDouble())
-            val c = cos(a).toFloat()
-            val s = sin(a).toFloat()
+            val c = DEG_COS[d]
+            val s = DEG_SIN[d]
             val len = dp(if (d % 10 == 0) 16f else if (d % 5 == 0) 10f else 6f)
             tick.strokeWidth = dp(if (d % 10 == 0) 1.4f else 1f)
             tick.alpha = if (d % 10 == 0) 220 else 140
@@ -249,11 +256,11 @@ internal class ProtractorView(context: Context, private val onClose: () -> Unit)
             if (d % 10 == 0) {
                 val big = if (fromLeft) 180 - d else d
                 val ro = radius - dp(30f)
-                canvas.drawText("$big", ox + c * ro, oy - s * ro - (outer.descent() + outer.ascent()) / 2, outer)
+                canvas.drawText(DEG_TEXT[big], ox + c * ro, oy - s * ro - (outer.descent() + outer.ascent()) / 2, outer)
                 // The other scale leaves out its ends, which would sit on the baseline.
                 if (d in 10..170) {
                     val ri = radius - dp(50f)
-                    canvas.drawText("${180 - big}", ox + c * ri, oy - s * ri - (inner.descent() + inner.ascent()) / 2, inner)
+                    canvas.drawText(DEG_TEXT[180 - big], ox + c * ri, oy - s * ri - (inner.descent() + inner.ascent()) / 2, inner)
                 }
             }
         }
@@ -438,6 +445,10 @@ internal class ProtractorView(context: Context, private val onClose: () -> Unit)
                 pinchEnd()
                 // The finger left does nothing more (it would jump).
                 zone = Zone.NONE
+            } else if (e.actionIndex == 0) {
+                // The first finger left while another stays (a palm, say): the gesture ends there, no jump.
+                zone = Zone.NONE
+                invalidate()
             }
             MotionEvent.ACTION_UP -> {
                 pinchEnd()
@@ -476,8 +487,6 @@ internal class ProtractorView(context: Context, private val onClose: () -> Unit)
         /** A stroke follows an edge when it starts this close to it: a little inside, more outside. */
         const val EDGE_IN_DP = 6f
         const val EDGE_REACH_DP = 22f
-        /** Beyond the reach, room for the knob (whose touches never get here anyway). */
-        const val GUIDE_OUT_DP = 0f
         /** The pencil runs this far outside the edge, as against a real one. */
         const val PEN_GAP_DP = 3f
     }

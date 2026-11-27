@@ -142,8 +142,24 @@ internal class ClockView(context: Context, private val onResize: (Int) -> Unit, 
     }
 
     /** The end: three beats and a red glow that fades, so the back row sees it too. */
+    private var celebration: android.animation.ValueAnimator? = null
+
+    private fun stopCelebrating() {
+        celebration?.cancel()
+        celebration = null
+        flash = 0f
+        scaleX = 1f
+        scaleY = 1f
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE && celebration != null) stopCelebrating()
+    }
+
     private fun celebrate() {
-        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+        celebration?.cancel()
+        celebration = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = CELEBRATE_MS
             addUpdateListener {
                 val t = it.animatedValue as Float
@@ -166,7 +182,7 @@ internal class ClockView(context: Context, private val onResize: (Int) -> Unit, 
     fun repeat() = start(Mode.COUNT, duration)
 
     private fun start(m: Mode, ms: Long) {
-        flash = 0f
+        stopCelebrating()
         mode = m
         duration = ms
         startedAt = now()
@@ -191,6 +207,7 @@ internal class ClockView(context: Context, private val onResize: (Int) -> Unit, 
 
     fun stop() {
         if (mode == Mode.NONE) return
+        stopCelebrating()
         mode = Mode.NONE
         pausedAt = 0L
         ended = false
@@ -373,6 +390,7 @@ internal class TimerCardView(context: Context, private val onOutside: () -> Unit
 
     /** Lays the buttons out for the clock's state; call before showing. */
     fun refresh() {
+        dateText = today()
         parts.clear()
         val l = margin + dp(PAD_DP)
         val rr = dp(WIDTH_DP) - margin - dp(PAD_DP)
@@ -405,6 +423,9 @@ internal class TimerCardView(context: Context, private val onOutside: () -> Unit
         setMeasuredDimension(dpi(WIDTH_DP), (2 * margin + dp(2 * PAD_DP + HEAD_DP + body)).toInt())
     }
 
+    // The date on the card, written when it is laid out (not on every press's redraw).
+    private var dateText = ""
+
     private fun today(): String {
         val pattern = android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM")
         return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(Date()).replaceFirstChar { it.titlecase() }
@@ -420,7 +441,7 @@ internal class TimerCardView(context: Context, private val onOutside: () -> Unit
         r.inset(dp(0.5f), dp(0.5f))
         canvas.drawRoundRect(r, corner, corner, edge)
         title.color = Chrome.text
-        canvas.drawText(today(), width / 2f, margin + dp(PAD_DP + 24f), title)
+        canvas.drawText(dateText, width / 2f, margin + dp(PAD_DP + 24f), title)
         if (idle) {
             small.color = Chrome.hint
             val labelY = parts.first { it.first == Act.WATCH }.second.bottom + dp(LABEL_DP) - dp(9f)

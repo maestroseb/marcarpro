@@ -52,6 +52,7 @@ class TouchRelayService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(check)
+        handler.removeCallbacks(lookAtFront)
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -133,8 +134,16 @@ class TouchRelayService : AccessibilityService() {
     }
 
     fun frontApp(): String? = runCatching {
-        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName?.toString() != packageName }
-            ?.root?.packageName?.toString()
+        // Each window's root asked for once (a call to the other app each time), and given back.
+        for (w in windows) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = w.root ?: continue
+            val pkg = root.packageName?.toString()
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) root.recycle()
+            if (pkg != null && pkg != packageName) return@runCatching pkg
+        }
+        null
     }.getOrNull()
 
     private val lookAtFront = Runnable {

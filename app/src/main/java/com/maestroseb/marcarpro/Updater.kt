@@ -46,6 +46,7 @@ internal class Updater(context: Context) {
         if (BuildConfig.UPDATE_REPO.isEmpty()) return Check.SKIPPED
         val now = System.currentTimeMillis()
         if (!force && now - prefs.getLong(KEY_CHECKED, 0) < CHECK_EVERY_MS) return Check.SKIPPED
+        val before = prefs.getLong(KEY_CHECKED, 0)
         prefs.edit { putLong(KEY_CHECKED, now) }
         return runCatching {
             val release = JSONObject(get("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest"))
@@ -69,7 +70,11 @@ internal class Updater(context: Context) {
                 apk.delete()
                 Check.CURRENT
             }
-        }.onFailure { Log.i(TAG, "update check failed: ${it.message}") }.getOrDefault(Check.FAILED)
+        }.onFailure {
+            Log.i(TAG, "update check failed: ${it.message}")
+            // Offline, say: the next chance tries again instead of waiting hours.
+            prefs.edit { putLong(KEY_CHECKED, before) }
+        }.getOrDefault(Check.FAILED)
     }
 
     /** True when a downloaded update is waiting to be installed. */

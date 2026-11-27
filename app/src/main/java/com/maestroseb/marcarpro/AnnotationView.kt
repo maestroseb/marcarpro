@@ -864,6 +864,10 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         removeCallbacks(liveStep)
         liveQueued = false
         removeCallbacks(dryStep)
+        removeCallbacks(glide)
+        gliding = false
+        markDown?.recycle()
+        markDown = null
         velocity.recycle()
         layer.release()
         wet.clear()
@@ -1110,6 +1114,10 @@ class AnnotationView(context: Context) : ViewGroup(context) {
      * colophon; a tap looks for a newer one, and one waiting turns it into an "Install" pill.
      * Drawn here, in the ink's own window: another window would be one more layer to compose.
      */
+    // The mark's width, measured once per text (not on every frame).
+    private var markWidthOf: String? = null
+    private var markWidth = 0f
+
     private fun drawVersionMark(canvas: Canvas) {
         if (!board.paper || versionText.isEmpty()) {
             markRect.setEmpty()
@@ -1127,7 +1135,11 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         val h = dp(MARK_HEIGHT_DP)
         val right = width - dp(MARK_MARGIN_DP)
         val bottom = height - dp(MARK_MARGIN_DP) / 2
-        markRect.set(right - markPaint.measureText(versionText) - 2 * pad, bottom - h, right, bottom)
+        if (markWidthOf !== versionText) {
+            markWidthOf = versionText
+            markWidth = markPaint.measureText(versionText)
+        }
+        markRect.set(right - markWidth - 2 * pad, bottom - h, right, bottom)
         // The paper's own colour behind the words, so ruled lines don't run through them.
         markFill.color = if (pill) OrbStyle.TEAL else paperColor.background
         canvas.drawRoundRect(markRect, h / 2, h / 2, markFill)
@@ -1178,17 +1190,28 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         val t = (grow - 1f) / (PAPER_GROW_MAX - 1f)
         bandPaint.alpha = (BAND_ALPHA_MIN + (BAND_ALPHA_MAX - BAND_ALPHA_MIN) * t).toInt()
         if (grow <= 1.01f) return drawPattern(canvas, cam, w, h, step)
-        val saved = PAPER_PAINTS.map { it.color to it.strokeWidth }
-        for (p in PAPER_PAINTS) {
+        val paints = PAPER_PAINTS
+        for (i in paints.indices) {
+            savedColors[i] = paints[i].color
+            savedWidths[i] = paints[i].strokeWidth
+        }
+        for (p in paints) {
             p.strokeWidth *= grow
             p.alpha = (p.alpha * (1f + (grow - 1f) * PAPER_DARKEN)).toInt().coerceAtMost(255)
         }
         try {
             drawPattern(canvas, cam, w, h, step)
         } finally {
-            PAPER_PAINTS.forEachIndexed { i, p -> p.color = saved[i].first; p.strokeWidth = saved[i].second }
+            for (i in paints.indices) {
+                paints[i].color = savedColors[i]
+                paints[i].strokeWidth = savedWidths[i]
+            }
         }
     }
+
+    // The paper's paints as they were, kept here while a zoomed frame thickens them (no list per frame).
+    private val savedColors = IntArray(6)
+    private val savedWidths = FloatArray(6)
 
     private val PAPER_PAINTS by lazy { arrayOf(linePaint, staffPaint, bodyPaint, gridPaint, lamelaPaint, lamelaStrongPaint) }
 

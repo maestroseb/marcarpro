@@ -229,7 +229,6 @@
     <string name="smart_ink_go">Take me there</string>
     <string name="smart_ink_there">Turn off «Annotation layers», the first switch. To bring it back, turn it on again.</string>
     <string name="timer_stopwatch">Stopwatch</string>
-    <string name="timer_countdown">Countdown</string>
     <string name="timer_pause">Pause</string>
     <string name="timer_resume">Resume</string>
     <string name="timer_remove">Remove</string>
@@ -246,6 +245,7 @@
     <string name="tool_case">Pencil case</string>
     <string name="tool_compass">Compass</string>
     <string name="tool_numberline">Number line</string>
+    <string name="numberline_clear">Clear jumps</string>
     <string name="numberline_options">Options</string>
     <string name="numberline_hint">Two fingers: closer, farther and slide</string>
     <string name="numberline_from_zero">From 0</string>

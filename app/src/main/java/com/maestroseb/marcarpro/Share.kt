@@ -3,7 +3,6 @@ package com.maestroseb.marcarpro
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -208,19 +207,6 @@ internal object ShareFiles {
         }.isSuccess
         if (!ok) runCatching { resolver.delete(uri, null, null) }
         return uri.takeIf { ok }
-    }
-
-    /** Android's share menu for [uri] (Classroom, Drive, Gmail, a USB stick…), from a service. */
-    fun chooser(context: Context, uri: Uri, mime: String, title: String): Intent {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TITLE, title)
-            clipData = android.content.ClipData.newRawUri(title, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        return Intent.createChooser(send, context.getString(R.string.share_title))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     /** A file name from the board's name: letters, digits, spaces and a few signs only. */
