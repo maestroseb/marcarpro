@@ -245,9 +245,11 @@
     <string name="tool_case">Pencil case</string>
     <string name="tool_compass">Compass</string>
     <string name="tool_numberline">Number line</string>
-    <string name="numberline_clear">Clear jumps</string>
+    <string name="numberline_clear">Clear</string>
+    <string name="numberline_jumps">Jumps</string>
     <string name="numberline_options">Options</string>
-    <string name="numberline_hint">Two fingers: closer, farther and slide</string>
+    <string name="numberline_hint">Drag the numbers to slide · two fingers: zoom</string>
+    <string name="numberline_hint_jumps">Drag from one number to another</string>
     <string name="numberline_from_zero">From 0</string>
     <string name="numberline_negatives">With negatives</string>
     <string name="numberline_whole">Whole numbers</string>

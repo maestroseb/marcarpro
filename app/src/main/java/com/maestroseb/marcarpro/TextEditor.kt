@@ -65,6 +65,8 @@ internal class TextBody(context: Context, text: String, size: Float, val period:
         if (school && wrap > 0f) build(text, min(wanted, ceil((0 until first.lineCount).maxOfOrNull { first.getLineWidth(it) } ?: 0f).toInt() + 2)) else first
     }
 
+    // Layout.BREAK_STRATEGY_SIMPLE is the same 0 as LineBreaker's, which needs API 29 (min is 26).
+    @android.annotation.SuppressLint("WrongConstant")
     private fun build(text: String, width: Int): StaticLayout {
         val b = StaticLayout.Builder.obtain(text, 0, text.length, paint, max(1, width))
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)

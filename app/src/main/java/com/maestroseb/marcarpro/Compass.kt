@@ -414,18 +414,21 @@ internal class CompassView(
                     // Round the circle from where the pencil is to where the hand is, in small steps.
                     // The shortest way round (a remainder would go wrong once the angle passed a turn).
                     val raw = atan2(e.y - c0, e.x - c0) - angle
-                    var d = atan2(sin(raw), cos(raw))
-                    // Once round, no further: a second turn would only thicken the line.
+                    val d = atan2(sin(raw), cos(raw))
+                    // The pencil always follows the hand; the line, once round, no further (a
+                    // second turn would only thicken it).
                     val room = (2 * PI).toFloat() - abs(swept)
-                    if (abs(d) > room) d = if (d > 0) room else -room
+                    val ink = if (abs(d) > room) (if (d > 0) room else -room) else d
                     if (abs(d) > 0.0005f) {
-                        val n = max(1, ceil(abs(d) / STEP_RAD).toInt())
-                        for (k in 1..n) {
-                            val a = angle + d * k / n
-                            addPoint(c0 + radius * cos(a), c0 + radius * sin(a))
+                        if (abs(ink) > 0.0005f) {
+                            val n = max(1, ceil(abs(ink) / STEP_RAD).toInt())
+                            for (k in 1..n) {
+                                val a = angle + ink * k / n
+                                addPoint(c0 + radius * cos(a), c0 + radius * sin(a))
+                            }
+                            swept += ink
                         }
                         angle += d
-                        swept += d
                         geometry()
                         show("${min(360, (abs(swept) * 180 / PI).roundToInt())}°")
                         invalidate()

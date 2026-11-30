@@ -31,16 +31,18 @@ import kotlin.math.sin
 /**
  * The number line (the user's approved mockup): a strip in the controls' material with an arrowed
  * line, its marks and numbers.
- *  - One finger (or the pen) from one number to another: a jump. Dashed while choosing, with its
+ *  - One finger on the numbers slides them (a flick glides on). With Saltos on, one finger (or the
+ *    pen) from one number to another draws a jump instead: dashed while choosing, with its
  *    value; on letting go a ball hops along the arc and "+3" (teal, forwards) or "−6" (orange,
  *    backwards) comes on landing, and the number landed on gives a little hop. Jumps that cross
  *    others climb until their labels are clear; labels are drawn over every line.
  *  - A tap on a number hides it ("?", for "which number is missing?"); another tap shows it.
- *  - Two fingers: spread to come closer (units, halves, tenths), pinch to go farther (tens,
+ *  - Two fingers: spread to come closer (units, halves, tenths, hundredths), pinch to go farther (tens,
  *    hundreds), move together to slide, and let go with a flick to glide on. Marks are at 1, 2 or
  *    5 × 10^k, numbers at least [LABEL_GAP_DP] apart. Jumps and hidden numbers keep their number.
- *  - Its chips: Options (from 0 / with negatives, whole numbers / decimals), 0 (back to zero,
- *    same zoom), ▶ (the jumps again one by one, to count them aloud), ✕.
+ *  - Its chips: Options (from 0 / with negatives, whole numbers / decimals, in a card under the
+ *    strip that stays open; above it when the strip is low), ↺ (start again: at 0,
+ *    whole numbers one by one), Saltos|Borrar (one finger draws jumps instead of sliding; Borrar clears them), ✕.
  *  - A finger on the strip's lower band moves it.
  */
 @SuppressLint("ViewConstructor")
@@ -94,10 +96,17 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
 
     private val optionsText = context.getString(R.string.numberline_options) + "  ▾"
     private val optionsW = chipText.measureText(optionsText) + dp(30f)
+    private val jumpsText = context.getString(R.string.numberline_jumps)
+    private val jumpsW = chipText.measureText(jumpsText) + dp(30f)
     private val clearText = context.getString(R.string.numberline_clear)
-    private val clearW = chipText.measureText(clearText) + dp(30f)
+    private val clearW = chipText.measureText(clearText) + dp(26f)
     private val hintText = context.getString(R.string.numberline_hint)
     private val hintW = hint.measureText(hintText)
+    private val hintJumpsText = context.getString(R.string.numberline_hint_jumps)
+    private val hintJumpsW = hint.measureText(hintJumpsText)
+
+    /** The Saltos switch: off, a finger on the numbers slides them; on, it draws jumps. */
+    private var jumping = false
     private val choices = listOf(
         listOf(context.getString(R.string.numberline_from_zero) to (Choice.NEGATIVES to false), context.getString(R.string.numberline_negatives) to (Choice.NEGATIVES to true)),
         listOf(context.getString(R.string.numberline_whole) to (Choice.DECIMALS to false), context.getString(R.string.numberline_decimals) to (Choice.DECIMALS to true)),
@@ -110,7 +119,8 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension((stripW + 2 * pad).toInt(), (stripBottom + pad).toInt())
+        // Room under the strip for the options card, which opens there when the screen has space.
+        setMeasuredDimension((stripW + 2 * pad).toInt(), (stripBottom + pad + dp(MENU_H_DP + 10f)).toInt())
     }
 
     override fun placeIn(w: Int, h: Int) {
@@ -153,7 +163,7 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         written[k]?.let { return it }
         if (written.size > FMT_CACHE) written.clear()
         val r = abs(v)
-        val s = BigDecimal(r).setScale(3, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.', ',')
+        val s = BigDecimal(r).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.', ',')
         return (if (v < -1e-9) "−$s" else s).also { written[k] = it }
     }
 
@@ -161,7 +171,8 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
 
     // Whole numbers only: no closer than a numbered mark every unit (a unit narrower than 1.9 gaps,
     // or halves would be numbered).
-    private fun minSpan() = if (decimals) MIN_SPAN else ((x1 - x0) / (dp(LABEL_GAP_DP) * 1.9f)).toDouble()
+    // Decimals go down to hundredths the same way: no closer than a numbered mark every 0,01.
+    private fun minSpan() = ((x1 - x0) / (dp(LABEL_GAP_DP) * 1.9f)).toDouble() * (if (decimals) 0.01 else 1.0)
 
     /** The view kept inside its limits: no closer than whole numbers allow, not left of 0 from 0. */
     private fun limit(a: Double, b: Double): Pair<Double, Double> {
@@ -354,28 +365,26 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         for (l in labels) l()
         canvas.restore()
 
-        // Chips: Options at the left; 0, ▶ and ✕ at the right; the hint between them if there is room.
+        // Chips: Options at the left; Saltos|Borrar, ↺ and ✕ at the right; the hint between them if there is room.
         chipCount = 0
         val optW = optionsW
         chip(canvas, left0 + dp(14f), chipY, optW, optionsText, menu, Hit.OPTIONS)
         val closeX = right0 - dp(14f) - dp(40f)
-        val playX = closeX - dp(8f) - dp(48f)
-        val zeroX = playX - dp(8f) - dp(48f)
-        chip(canvas, zeroX, chipY, dp(48f), "0", false, Hit.ZERO)
-        chip(canvas, playX, chipY, dp(48f), "", false, Hit.PLAY)
-        playGlyph(canvas, playX + dp(24f), chipY)
+        val zeroX = closeX - dp(8f) - dp(48f)
+        chip(canvas, zeroX, chipY, dp(48f), "", false, Hit.ZERO)
+        resetGlyph(canvas, zeroX + dp(24f), chipY)
         chip(canvas, closeX, chipY, dp(40f), "", false, Hit.CLOSE)
         closeGlyph(canvas, closeX + dp(20f), chipY)
-        // Clearing the jumps, only while there are some.
-        var rowLeft = zeroX
-        if (jumps.isNotEmpty()) {
-            rowLeft = zeroX - dp(8f) - clearW
-            chip(canvas, rowLeft, chipY, clearW, clearText, false, Hit.CLEAR)
-        }
+        // Saltos (a switch) and, joined to it while there are jumps, Borrar: one split chip.
+        val splitW = jumpsW + if (jumps.isNotEmpty()) clearW else 0f
+        val rowLeft = zeroX - dp(8f) - splitW
+        splitChip(canvas, rowLeft, chipY)
+        val text = if (jumping) hintJumpsText else hintText
+        val textW = if (jumping) hintJumpsW else hintW
         val hintRoom = rowLeft - (left0 + dp(14f) + optW)
-        if (hintRoom > hintW + dp(24f)) {
+        if (hintRoom > textW + dp(24f)) {
             hint.color = Chrome.hint
-            canvas.drawText(hintText, left0 + dp(14f) + optW + hintRoom / 2, chipY - (hint.descent() + hint.ascent()) / 2, hint)
+            canvas.drawText(text, left0 + dp(14f) + optW + hintRoom / 2, chipY - (hint.descent() + hint.ascent()) / 2, hint)
         }
         if (menu) drawMenu(canvas)
         if (busy) postInvalidateOnAnimation()
@@ -477,7 +486,7 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
 
     // region Chips and the options
 
-    private enum class Hit { OPTIONS, ZERO, PLAY, CLOSE, CHOICE, CLEAR }
+    private enum class Hit { OPTIONS, ZERO, CLOSE, CHOICE, CLEAR, JUMPS }
 
     private class ChipRect(val rect: RectF = RectF(), var hit: Hit = Hit.CLOSE, var choice: Pair<Choice, Boolean>? = null)
 
@@ -504,14 +513,65 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         }
     }
 
-    private fun playGlyph(canvas: Canvas, cx: Float, cy: Float) {
+    /** Saltos | Borrar as one pill: the left half teal while jumping, a hairline between them. */
+    private fun splitChip(canvas: Canvas, x: Float, cy: Float) {
+        val withClear = jumps.isNotEmpty()
+        val w = jumpsW + if (withClear) clearW else 0f
+        val h = dp(17f)
+        r.set(x, cy - h, x + w, cy + h)
+        fill.color = Chrome.surface
+        Chrome.shade(fill, dp(5f), dp(1.5f))
+        canvas.drawRoundRect(r, h, h, fill)
+        fill.clearShadowLayer()
+        if (jumping) {
+            canvas.save()
+            canvas.clipRect(x, cy - h, x + jumpsW, cy + h)
+            fill.color = OrbStyle.TEAL
+            canvas.drawRoundRect(r, h, h, fill)
+            canvas.restore()
+        }
+        canvas.drawRoundRect(r, h, h, edge)
+        chipText.color = if (jumping) 0xFFFFFFFF.toInt() else Chrome.text
+        val base = cy - (chipText.descent() + chipText.ascent()) / 2
+        canvas.drawText(jumpsText, x + jumpsW / 2, base, chipText)
+        val c = chipRects[chipCount++]
+        c.hit = Hit.JUMPS
+        c.choice = null
+        c.rect.set(x, cy - h, x + jumpsW, cy + h)
+        if (withClear) {
+            canvas.drawLine(x + jumpsW, cy - h + dp(7f), x + jumpsW, cy + h - dp(7f), edge)
+            chipText.color = Chrome.text
+            canvas.drawText(clearText, x + jumpsW + clearW / 2, base, chipText)
+            val k = chipRects[chipCount++]
+            k.hit = Hit.CLEAR
+            k.choice = null
+            k.rect.set(x + jumpsW, cy - h, x + w, cy + h)
+        }
+    }
+
+    /** Start again: a circling arrow, its head at the arc's end pointing the way it turns. */
+    private fun resetGlyph(canvas: Canvas, cx: Float, cy: Float) {
+        val g = dp(7f)
+        stroke.color = Chrome.icon
+        stroke.strokeWidth = dp(2f)
+        r.set(cx - g, cy - g, cx + g, cy + g)
+        canvas.drawArc(r, RESET_FROM, RESET_SWEEP, false, stroke)
+        val (ex, ey, tx, ty) = resetHead
+        val px = cx + ex * g
+        val py = cy + ey * g
         path.rewind()
-        path.moveTo(cx - dp(5f), cy - dp(7f))
-        path.lineTo(cx + dp(7f), cy)
-        path.lineTo(cx - dp(5f), cy + dp(7f))
+        path.moveTo(px + tx * dp(4.5f), py + ty * dp(4.5f))
+        path.lineTo(px - tx * dp(1.5f) + ex * dp(4.5f), py - ty * dp(1.5f) + ey * dp(4.5f))
+        path.lineTo(px - tx * dp(1.5f) - ex * dp(4.5f), py - ty * dp(1.5f) - ey * dp(4.5f))
         path.close()
         fill.color = Chrome.icon
         canvas.drawPath(path, fill)
+    }
+
+    // The arc's end (a unit circle) and the way on there (clockwise on screen): worked out once.
+    private val resetHead: FloatArray = run {
+        val a = Math.toRadians((RESET_FROM + RESET_SWEEP).toDouble())
+        floatArrayOf(kotlin.math.cos(a).toFloat(), sin(a).toFloat(), -sin(a).toFloat(), kotlin.math.cos(a).toFloat())
     }
 
     private fun closeGlyph(canvas: Canvas, cx: Float, cy: Float) {
@@ -526,11 +586,20 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         choices.maxOf { row -> row.sumOf { (chipText.measureText(it.first) + dp(30f)).toDouble() }.toFloat() + dp(6f) } + dp(24f)
     }
 
-    /** The options, in a card above the strip: two switches of two, the chosen one in teal. */
+    // Where the options card opens: under the strip, or above it when the strip is low on the screen.
+    private var menuBelow = true
+
+    private fun openMenu() {
+        val screenH = (parent as? View)?.height ?: 0
+        menuBelow = screenH == 0 || y + stripBottom + dp(MENU_H_DP + 10f) <= screenH
+        menu = true
+    }
+
+    /** The options, in a card by the strip: two switches of two, the chosen one in teal. */
     private fun drawMenu(canvas: Canvas) {
         val gap = dp(6f)
-        val top = stripTop - dp(118f)
-        r.set(left0 + dp(10f), top, left0 + dp(10f) + menuW, top + dp(108f))
+        val top = if (menuBelow) stripBottom + dp(8f) else stripTop - dp(MENU_H_DP + 10f)
+        r.set(left0 + dp(10f), top, left0 + dp(10f) + menuW, top + dp(MENU_H_DP))
         menuRect.set(r)
         fill.color = Chrome.surface
         Chrome.shade(fill, dp(10f), dp(3f))
@@ -554,7 +623,7 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
     // region Touch
 
     override var grabNext = false
-    private enum class Zone { NONE, MOVE, JUMP, CHIP }
+    private enum class Zone { NONE, MOVE, JUMP, PAN, CHIP }
 
     private var zone = Zone.NONE
     private var lastX = 0f
@@ -570,6 +639,10 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
     private var pinchMid = 0f
     private var pinchT = 0L
     private var pinchV = 0f
+    // One finger sliding the numbers: where it was and its speed, for a flick.
+    private var panLast = 0f
+    private var panT = 0L
+    private var panV = 0f
 
     private fun local(x: Float, y: Float) = (x - this.x) to (y - this.y)
     private fun chipAt(x: Float, y: Float): ChipRect? {
@@ -676,9 +749,18 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
                     Zone.CHIP -> chipDown = chipAt(e.x, e.y)?.let { ChipRect(RectF(it.rect), it.hit, it.choice) }
                     Zone.JUMP -> {
                         if (menu) menu = false
-                        val v = snap(e.x)
-                        dragFrom = v
-                        dragTo = v
+                        if (jumping) {
+                            val v = snap(e.x)
+                            dragFrom = v
+                            dragTo = v
+                        } else {
+                            // Saltos off: the numbers slide under one finger.
+                            zone = Zone.PAN
+                            animStart = -1
+                            panLast = e.x
+                            panT = SystemClock.uptimeMillis()
+                            panV = 0f
+                        }
                     }
                     else -> if (menu) menu = false
                 }
@@ -695,6 +777,20 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
                     translationY += e.rawY - lastY
                     lastX = e.rawX
                     lastY = e.rawY
+                }
+                zone == Zone.PAN && !pinching -> {
+                    val dx = e.x - panLast
+                    if (dx != 0f) {
+                        val (a, b) = limit(lo - dx / per, hi - dx / per)
+                        lo = a
+                        hi = b
+                        val t = SystemClock.uptimeMillis()
+                        val dt = (t - panT).toFloat()
+                        if (dt > 0) panV = 0.7f * (dx / dt) + 0.3f * panV
+                        panT = t
+                        panLast = e.x
+                        invalidate()
+                    }
                 }
                 zone == Zone.JUMP && dragFrom != null -> {
                     val v = snap(e.x)
@@ -721,6 +817,20 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
                     // Matched by what it is, not the object: the chips are rebuilt on every frame.
                     Zone.CHIP -> chipDown?.let { d ->
                         chipAt(e.x, e.y)?.takeIf { it.hit == d.hit && it.choice == d.choice }?.let { tap(it) }
+                    }
+                    Zone.PAN -> {
+                        if (abs(e.x - downX) < dp(12f)) {
+                            // A tap on a number hides it, or shows it again with a hop.
+                            val v = snap(downX)
+                            if (isMajor(v)) {
+                                val k = key(v)
+                                if (!hidden.remove(k)) hidden.add(k) else pops[k] = SystemClock.uptimeMillis()
+                            }
+                        } else if (abs(panV) > FLING_MIN && SystemClock.uptimeMillis() - panT < 80) {
+                            // Let go with a flick: it glides on.
+                            flingV = panV
+                            flingLast = SystemClock.uptimeMillis()
+                        }
                     }
                     Zone.JUMP -> {
                         val a = dragFrom
@@ -757,22 +867,27 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
 
     private fun tap(c: ChipRect) {
         when (c.hit) {
-            Hit.OPTIONS -> menu = !menu
-            Hit.ZERO -> { menu = false; val (a, b) = home(); goTo(a, b) }
-            Hit.PLAY -> {
+            Hit.OPTIONS -> if (menu) menu = false else openMenu()
+            Hit.ZERO -> {
+                // Start again: at 0, whole numbers one by one (jumps and hidden numbers stay).
                 menu = false
-                val t = SystemClock.uptimeMillis()
-                jumps.forEachIndexed { i, j -> j.t0 = t + i * (HOP_MS + COUNT_PAUSE_MS).toLong(); j.landed = false }
+                decimals = false
+                val span = min(RESET_SPAN, ((x1 - x0) / dp(LABEL_GAP_DP)).toDouble())
+                goTo(if (negatives) -span / 2 else 0.0, if (negatives) span / 2 else span)
             }
             Hit.CLOSE -> { menu = false; onClose() }
+            Hit.JUMPS -> {
+                menu = false
+                jumping = !jumping
+            }
             Hit.CLEAR -> {
                 menu = false
                 jumps.clear()
                 pops.clear()
             }
             Hit.CHOICE -> {
+                // The card stays open: both choices can be set in one go.
                 val (what, on) = c.choice ?: return
-                menu = false
                 if (what == Choice.NEGATIVES) {
                     negatives = on
                     val (a, b) = home()
@@ -794,15 +909,17 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         const val ABOVE_DP = 170f
         const val STRIP_DP = 142f
         const val LABEL_GAP_DP = 52f
-        const val MIN_SPAN = 0.5
         const val MAX_SPAN = 2000.0
         const val HOP_MS = 420f
         const val POP_MS = 220f
-        const val COUNT_PAUSE_MS = 260f
         const val SLIDE_MS = 320f
         const val FLING_TAU_MS = 380f
         const val FLING_MIN = 0.35f
         const val MAX_JUMPS = 20
+        const val MENU_H_DP = 108f
+        const val RESET_SPAN = 10.0
+        const val RESET_FROM = -40f
+        const val RESET_SWEEP = 270f
         const val MAX_CHIPS = 12
         const val FMT_CACHE = 400
         const val ARROW_L_DP = 14f
