@@ -754,10 +754,11 @@ class AnnotationView(context: Context) : ViewGroup(context) {
      * An arc drawn with the compass ([points]: x, y pairs in this view) becomes a pen stroke in the
      * pen's colour and thickness, a group of its own, one undo step.
      */
-    private fun addArc(points: FloatArray) {
+    private fun addArc(points: FloatArray, centre: FloatArray?) {
         if (points.size < 4) return
         camera.invert(inverse)
         inverse.mapPoints(points)
+        centre?.let { inverse.mapPoints(it) }
         val s = Stroke(InkTool.PEN, inkColor, inkSize / zoom, speedUnit = dp(14f) / zoom)
         var i = 0
         while (i < points.size) {
@@ -769,8 +770,21 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         s.startTime = SystemClock.uptimeMillis()
         s.endTime = s.startTime
         s.group = board.nextGroup++
+        val made = ArrayList<Stroke>(2)
+        made.add(s)
+        if (centre != null) {
+            // The centre's dot: a touch of the pen, a little wider than its line; one undo with the circle.
+            val d = Stroke(InkTool.PEN, inkColor, max(inkSize * 1.6f, dp(5f)) / zoom, speedUnit = dp(14f) / zoom)
+            d.add(centre[0], centre[1], 1f)
+            d.uniform = true
+            d.finish()
+            d.startTime = s.startTime
+            d.endTime = s.endTime
+            d.group = s.group
+            made.add(d)
+        }
         showInk()
-        insertStrokes(listOf(s))
+        insertStrokes(made)
     }
 
     private inline fun <reified T : MathTool> toggleTool(noinline changed: () -> Unit, make: (() -> Unit) -> T) {

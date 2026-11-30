@@ -44,7 +44,8 @@ internal class CompassView(
     context: Context,
     private val onClose: () -> Unit,
     /** The arc drawn, as x, y pairs in the board's view: it becomes ink. */
-    private val onArc: (FloatArray) -> Unit,
+    /** The arc drawn (board view's x, y pairs) and, for a whole circle, its centre to mark. */
+    private val onArc: (FloatArray, FloatArray?) -> Unit,
     /** The pen's colour as the board shows it, and its width on screen. */
     private val inkColor: () -> Int,
     private val inkWidth: () -> Float,
@@ -65,6 +66,9 @@ internal class CompassView(
     /** Which way the pencil is from the needle (radians, screen: y down). */
     private var angle = START_ANGLE
 
+    /** Which side of the needle–pencil line the hinge stands: a double tap on the body flips it. */
+    private var side = 1f
+
     // The pencil's point and the hinge, worked out from the radius and the angle.
     private var px = 0f
     private var py = 0f
@@ -78,8 +82,8 @@ internal class CompassView(
         py = c0 + radius * sin(angle)
         // The hinge stands off the chord's middle, square to it, as far as the legs' length allows.
         val h = sqrt(max(leg * leg - radius * radius / 4f, 0f))
-        nx = sin(angle)
-        ny = -cos(angle)
+        nx = side * sin(angle)
+        ny = -side * cos(angle)
         hx = (c0 + px) / 2f + nx * h
         hy = (c0 + py) / 2f + ny * h
     }
@@ -314,6 +318,35 @@ internal class CompassView(
     private var fromRawY = 0f
     private var pinching = false
     private var pinchDist = 0f
+    // Taps on the body, for a double tap: where and when the finger came down, and the last tap.
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var downT = 0L
+    private var tapT = 0L
+    private var tapX = 0f
+    private var tapY = 0f
+
+    /** Mirrored left to right about the needle: the pencil to the other side, the hinge too. */
+    private fun flip() {
+        angle = (PI.toFloat() - angle).let { atan2(sin(it), cos(it)) }
+        side = -side
+        geometry()
+        invalidate()
+    }
+
+    /** A quick tap on the legs or the hinge; the second in a row flips the compass. */
+    private fun bodyTap(e: MotionEvent) {
+        val slop = dp(10f)
+        if (abs(e.rawX - downRawX) > slop || abs(e.rawY - downRawY) > slop || e.eventTime - downT > TAP_MS) return
+        if (e.eventTime - tapT <= DOUBLE_TAP_MS && hypot(e.rawX - tapX, e.rawY - tapY) <= dp(40f)) {
+            tapT = 0L
+            flip()
+        } else {
+            tapT = e.eventTime
+            tapX = e.rawX
+            tapY = e.rawY
+        }
+    }
 
     private fun show(text: String) {
         removeCallbacks(hideLabel)
@@ -356,6 +389,9 @@ internal class CompassView(
                 if (zone == Zone.NONE) return false
                 lastX = e.rawX
                 lastY = e.rawY
+                downRawX = e.rawX
+                downRawY = e.rawY
+                downT = e.eventTime
                 when (zone) {
                     Zone.OPEN -> {
                         fromDist = hypot(e.x - c0, e.y - c0)
@@ -450,6 +486,7 @@ internal class CompassView(
             MotionEvent.ACTION_UP -> {
                 pinchEnd()
                 if (zone == Zone.CLOSE && zoneAt(e.x, e.y) == Zone.CLOSE) onClose()
+                if ((zone == Zone.MOVE || zone == Zone.OPEN) && !pinching) bodyTap(e)
                 if (zone == Zone.DRAW) commit()
                 if (zone == Zone.OPEN || zone == Zone.DRAW || zone == Zone.SIZE) settleLabel()
                 zone = Zone.NONE
@@ -477,7 +514,9 @@ internal class CompassView(
                 out[i + 1] = points[i + 1] + y
                 i += 2
             }
-            onArc(out)
+            // A whole circle gets its centre marked, where the needle stood.
+            val whole = abs(swept) >= (2 * PI).toFloat() - FULL_SLACK
+            onArc(out, if (whole) floatArrayOf(c0 + x, c0 + y) else null)
         }
         count = 0
     }
@@ -486,6 +525,9 @@ internal class CompassView(
 
     private companion object {
         const val LEG_DP = 130f
+        const val FULL_SLACK = 0.05f
+        const val TAP_MS = 300L
+        const val DOUBLE_TAP_MS = 350L
         const val MIN_SCALE = 0.6f
         const val MAX_SCALE = 2.6f
         const val SIZE_OFF_DP = 24f
