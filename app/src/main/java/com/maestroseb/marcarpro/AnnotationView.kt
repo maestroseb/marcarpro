@@ -2681,10 +2681,26 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         invalidate()
     }
 
+    // The text tapped last, and when: a second tap on it soon after is a double tap.
+    private var lastTapped: Stroke? = null
+    private var lastTapAt = 0L
+
     private fun endMove() {
         val items = lifted.toList()
         if (!moved) {
             commitTransform()
+            // A double tap on a typed text opens it for typing at once (no menu needed).
+            val now = SystemClock.uptimeMillis()
+            val text = items.singleOrNull()?.takeIf { it.tool == InkTool.TEXT }
+            if (text != null && text === lastTapped && now - lastTapAt < DOUBLE_TAP_MS) {
+                lastTapped = null
+                menuShown = false
+                clearSelection()
+                onTextEdit?.invoke(text)
+                return
+            }
+            lastTapped = text
+            lastTapAt = now
             // First tap selects (handles only); a tap on the selected object toggles its menu.
             if (wasSelected) {
                 menuShown = !menuShown
@@ -3323,6 +3339,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         const val MAX_SUBSTEPS = 6
         /** A drawing bigger than this (in strokes) is too heavy to knock away. */
         const val MAX_KNOCKED_STROKES = 400
+        const val DOUBLE_TAP_MS = 400L
         const val EDIT_ROW = 0
         const val COPY_ROW = 1
         const val DUPLICATE_ROW = 2
