@@ -58,6 +58,14 @@ internal class Prefs(context: Context) {
         get() = sp.getInt("text_size", 1).coerceIn(TextEditor.SIZES_DP.indices)
         set(value) = sp.edit { putInt("text_size", value) }
 
+    /** The letter last chosen for texts on the school ruling, and off it ([TextFonts]). */
+    var textFontRuled: Int
+        get() = sp.getInt("text_font_ruled", TextFonts.LIGADA).coerceIn(0, 2)
+        set(value) = sp.edit { putInt("text_font_ruled", value) }
+    var textFontPlain: Int
+        get() = sp.getInt("text_font_plain", TextFonts.NORMAL).coerceIn(0, 2)
+        set(value) = sp.edit { putInt("text_font_plain", value) }
+
     /** The ring's tools in the teacher's order ([RingItem.key]s); empty until reordered. */
     var ringOrder: List<String>
         get() = sp.getString("ring_order", null).orEmpty().split(',').filter { it.isNotEmpty() }

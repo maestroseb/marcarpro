@@ -80,6 +80,13 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
     var period = 0f
         internal set
 
+    /** A text's letter ([TextFonts]; -1: saved before there was a choice). */
+    var font = -1
+        internal set
+
+    /** The letter it shows in. */
+    val textFont get() = TextFonts.resolve(font, period)
+
     /** Whether this is a block with four corners, not a line of ink. */
     private val isBlock get() = tool == InkTool.IMAGE || tool == InkTool.TEXT
 
@@ -151,6 +158,7 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
         it.imageData = imageData
         it.text = text
         it.period = period
+        it.font = font
         it.group = group
         it.startTime = startTime
         it.endTime = endTime
@@ -251,10 +259,11 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
             }
 
         /** A text with its corners at ([x], [y]), ([x] + [u] · [w], …): [u] and [v] are the unit sides. */
-        fun text(text: String, color: Int, size: Float, x: Float, y: Float, w: Float, h: Float, u: PointF, v: PointF, period: Float = 0f): Stroke =
+        fun text(text: String, color: Int, size: Float, x: Float, y: Float, w: Float, h: Float, u: PointF, v: PointF, period: Float = 0f, font: Int = -1): Stroke =
             Stroke(InkTool.TEXT, color, size, 1f).apply {
                 this.text = text
                 this.period = period
+                this.font = font
                 points.add(InkPoint(x, y, 1f))
                 points.add(InkPoint(x + u.x * w, y + u.y * w, 1f))
                 points.add(InkPoint(x + u.x * w + v.x * h, y + u.y * w + v.y * h, 1f))
@@ -263,9 +272,10 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
             }
 
         /** Rebuilds a saved text (its corners are added by the reader). */
-        internal fun savedText(text: String, color: Int, size: Float, period: Float = 0f) = Stroke(InkTool.TEXT, color, size, 1f).apply {
+        internal fun savedText(text: String, color: Int, size: Float, period: Float = 0f, font: Int = -1) = Stroke(InkTool.TEXT, color, size, 1f).apply {
             this.text = text
             this.period = period
+            this.font = font
         }
 
         /** Rebuilds a saved picture (its corners are added by the reader). */

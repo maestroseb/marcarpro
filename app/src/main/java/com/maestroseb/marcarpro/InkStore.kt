@@ -75,7 +75,9 @@ internal object InkStore {
                 val ruled = s.tool == InkTool.TEXT && s.period > 0f
                 out.putFloat(if (ruled) s.period else s.speedUnit)
                 out.putInt(s.group)
-                out.put(if (s.uniform) 1 else 0)
+                // A text's letter goes in its uniform byte (2 + the letter; a text is never uniform):
+                // older versions read it as "uniform", which a text ignores.
+                out.put(if (s.tool == InkTool.TEXT && s.font >= 0) (2 + s.font).toByte() else if (s.uniform) 1 else 0)
                 out.put(if (s.hasRealPressure || ruled) 1 else 0)
                 out.putInt(s.points.size)
                 for (p in s.points) {
@@ -120,7 +122,8 @@ internal object InkStore {
                 val size = input.readFloat()
                 val speed = input.readFloat()
                 val group = input.readInt()
-                val uniform = input.readBoolean()
+                val uniformByte = input.readUnsignedByte()
+                val uniform = uniformByte != 0
                 val realPressure = input.readBoolean()
                 val n = input.readInt()
                 if (n !in 0..MAX_ITEMS) throw IOException("corrupt")
@@ -135,13 +138,14 @@ internal object InkStore {
                     val len = input.readInt()
                     if (len !in 0..MAX_TEXT) throw IOException("corrupt")
                     val words = ByteArray(len).also { input.readFully(it) }
-                    Stroke.savedText(String(words, Charsets.UTF_8), color, size, if (realPressure && speed > 0f) speed else 0f)
+                    val font = if (uniformByte >= 2) uniformByte - 2 else -1
+                    Stroke.savedText(String(words, Charsets.UTF_8), color, size, if (realPressure && speed > 0f) speed else 0f, font)
                 } else {
                     Stroke(tool, color, size, speed)
                 }
                 s.apply {
                     this.group = group
-                    this.uniform = uniform
+                    this.uniform = uniform && tool != InkTool.TEXT
                     hasRealPressure = realPressure
                     points.addAll(pts)
                     finish()

@@ -1026,7 +1026,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     private fun drawText(canvas: Canvas, s: Stroke, opacity: Float) {
         val text = s.text ?: return
         if (s.points.size != 4) return
-        val body = s.body ?: TextBody(context, text, s.size, s.period).also { s.body = it }
+        val body = s.body ?: TextBody(context, text, s.size, s.period, font = s.textFont).also { s.body = it }
         mapBlock(s, body.layout.width.toFloat(), body.layout.height.toFloat())
         body.paint.color = shown(s.color)
         body.paint.alpha = (255 * opacity).toInt()
@@ -3071,9 +3071,9 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     fun inkShown(color: Int) = shown(color)
 
     /** A new text, its top left corner at ([x], [y]) on screen and its letters [size] px tall there. */
-    fun addText(text: String, color: Int, size: Float, x: Float, y: Float, period: Float = 0f) {
+    fun addText(text: String, color: Int, size: Float, x: Float, y: Float, period: Float = 0f, font: Int = -1) {
         val at = toBoard(x, y)
-        val s = textStroke(text, color, size / zoom, at[0], at[1], PointF(1f, 0f), PointF(0f, 1f), period / zoom)
+        val s = textStroke(text, color, size / zoom, at[0], at[1], PointF(1f, 0f), PointF(0f, 1f), period / zoom, font)
         s.group = board.nextGroup++
         clearSelection()
         showInk()
@@ -3098,12 +3098,12 @@ class AnnotationView(context: Context) : ViewGroup(context) {
      * The correction of [s] is over: with [text] empty it goes, with null (or nothing changed) it
      * stays as it was. The new one keeps its turn: it starts from ([x], [y]) along the same sides.
      */
-    fun endTextEdit(s: Stroke, text: String?, color: Int, size: Float, x: Float, y: Float, period: Float = 0f) {
+    fun endTextEdit(s: Stroke, text: String?, color: Int, size: Float, x: Float, y: Float, period: Float = 0f, font: Int = -1) {
         airborne.remove(s)
         invalidateLayer(s.bounds)
         val index = strokes.indexOf(s)
         val before = textOnScreen(s)
-        val same = text == s.text && color == s.color && size == before[2] && x == before[0] && y == before[1]
+        val same = text == s.text && color == s.color && size == before[2] && x == before[0] && y == before[1] && TextFonts.resolve(font, period) == s.textFont
         if (text == null || index < 0 || same) return
         if (text.isEmpty()) {
             removeStrokes { it === s }
@@ -3115,16 +3115,16 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         val u = PointF((p[1].x - p[0].x) / w, (p[1].y - p[0].y) / w)
         val v = PointF((p[3].x - p[0].x) / h, (p[3].y - p[0].y) / h)
         val at = toBoard(x, y)
-        val next = textStroke(text, color, size / zoom, at[0], at[1], u, v, period / zoom)
+        val next = textStroke(text, color, size / zoom, at[0], at[1], u, v, period / zoom, font)
         next.group = s.group
         strokes[index] = next
         history.record(History.Edited(listOf(History.Op(false, index, s), History.Op(true, index, next))))
         invalidateLayer(next.bounds)
     }
 
-    private fun textStroke(text: String, color: Int, size: Float, x: Float, y: Float, u: PointF, v: PointF, period: Float = 0f): Stroke {
-        val body = TextBody(context, text, size, period)
-        return Stroke.text(text, color, size, x, y, body.width, body.height, u, v, period).also { it.body = body }
+    private fun textStroke(text: String, color: Int, size: Float, x: Float, y: Float, u: PointF, v: PointF, period: Float = 0f, font: Int = -1): Stroke {
+        val body = TextBody(context, text, size, period, font = font)
+        return Stroke.text(text, color, size, x, y, body.width, body.height, u, v, period, font).also { it.body = body }
     }
 
     /**
@@ -3150,8 +3150,8 @@ class AnnotationView(context: Context) : ViewGroup(context) {
      * body between [bodyTop] and [bodyBottom] below it.
      */
     class Ruling(val top: Float, val period: Float, val bodyTop: Float, val bodyBottom: Float) {
-        /** The letter size whose small letters fill the body: the school letter's x-height is half its size. */
-        val letterSize get() = (bodyBottom - bodyTop) / SCHOOL_X_HEIGHT
+        /** The letter size whose small letters fill the body in [font] (its x-height). */
+        fun letterSize(font: Int = TextFonts.LIGADA) = (bodyBottom - bodyTop) / TextFonts.xHeight(font)
 
         /** The line under the body of the row nearest to [y]: where a typed line sits. */
         fun lineNear(y: Float): Float {
@@ -3392,8 +3392,6 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         const val LAMELA_PERIOD = 4f
         val LAMELA_LINES = floatArrayOf(0f, 3f, 1f, 2f)
         const val LAMELA_STRONG = 2
-        /** Playwrite España's small letters are half its size high (its x-height, 500 of 1000 units). */
-        const val SCHOOL_X_HEIGHT = 0.5f
         private const val LAMELA_THIN = 0xFF9DB7D6.toInt()
         private const val LAMELA_STRONG_COLOR = 0xFF2F6FB3.toInt()
         private const val LAMELA_THIN_DARK = 0x667FA6CC

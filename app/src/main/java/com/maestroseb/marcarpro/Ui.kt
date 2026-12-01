@@ -35,8 +35,37 @@ internal object Fonts {
     private var school: android.graphics.Typeface? = null
     fun school(c: Context) = school ?: load(c, R.font.playwrite_es).also { school = it }
 
+    /** The print school letter (Andika: «a» and «g» as written by hand). */
+    private var print: android.graphics.Typeface? = null
+    fun print(c: Context) = print ?: load(c, R.font.andika_regular).also { print = it }
+
+    /** A text's letter ([TextFonts]). */
+    fun text(c: Context, font: Int) = when (font) {
+        TextFonts.LIGADA -> school(c)
+        TextFonts.IMPRENTA -> print(c)
+        else -> regular(c)
+    }
+
     private fun load(c: Context, res: Int) =
         runCatching { androidx.core.content.res.ResourcesCompat.getFont(c, res) }.getOrNull() ?: android.graphics.Typeface.DEFAULT
+}
+
+/**
+ * The letters a typed text may have (the writing bar's «Letra»): the joined school letter, the print
+ * school letter and Atkinson Hyperlegible. Unknown (-1, texts saved before): the joined one on the
+ * school ruling, else the normal one.
+ */
+internal object TextFonts {
+    const val LIGADA = 0
+    const val IMPRENTA = 1
+    const val NORMAL = 2
+    val NAMES = intArrayOf(R.string.font_joined, R.string.font_print, R.string.font_normal)
+
+    /** Each one's x-height (in em), from its OS/2 table: on the ruling the small letters fill the body. */
+    private val X_HEIGHT = floatArrayOf(0.5f, 0.508f, 0.496f)
+
+    fun resolve(font: Int, period: Float) = if (font in 0..2) font else if (period > 0f) LIGADA else NORMAL
+    fun xHeight(font: Int) = X_HEIGHT[font.coerceIn(0, 2)]
 }
 
 /** Springy press feedback: shrinks on touch, bounces back on release. */

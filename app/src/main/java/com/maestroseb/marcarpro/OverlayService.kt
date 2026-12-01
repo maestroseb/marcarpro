@@ -1148,13 +1148,15 @@ class OverlayService : Service() {
         // On a school ruling the text is in the school letter, as big as the rows, its lines on them.
         canvas?.ruling()?.let { r ->
             // The tap picks the row: the first line goes on the one nearest to it.
-            val first = TextBody(this, "x", r.letterSize, r.period).firstBaseline
-            startTyping(x, y - first, "", prefs.colorFor(Tool.PEN), r.letterSize, -1, r.period, r::lineNear)
+            val font = prefs.textFontRuled
+            val size = r.letterSize(font)
+            val first = TextBody(this, "x", size, r.period, font = font).firstBaseline
+            startTyping(x, y - first, "", prefs.colorFor(Tool.PEN), size, -1, r.period, r::lineNear, font, r::letterSize)
             return
         }
         val i = prefs.textSize
         val size = dp(TextEditor.SIZES_DP[i])
-        startTyping(x, y - size * 0.6f, "", prefs.colorFor(Tool.PEN), size, i)
+        startTyping(x, y - size * 0.6f, "", prefs.colorFor(Tool.PEN), size, i, font = prefs.textFontPlain)
     }
 
     private fun editText(s: Stroke) {
@@ -1165,10 +1167,13 @@ class OverlayService : Service() {
         // A text on the ruling keeps to it while the board still has those rows.
         val rows = ink.ruling()?.takeIf { period > 0f && abs(it.period - period) < 1f }
         val index = if (period > 0f) -1 else TextEditor.SIZES_DP.indexOfFirst { dp(it) == size }
-        startTyping(x, y, s.text.orEmpty(), s.color, size, index, period, rows?.let { it::lineNear })
+        startTyping(x, y, s.text.orEmpty(), s.color, size, index, period, rows?.let { it::lineNear }, s.textFont, rows?.let { it::letterSize })
     }
 
-    private fun startTyping(x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f, snap: ((Float) -> Float)? = null) {
+    private fun startTyping(
+        x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f,
+        snap: ((Float) -> Float)? = null, font: Int = -1, letterSize: ((Int) -> Float)? = null,
+    ) {
         lastActivity = SystemClock.uptimeMillis()
         hidePalette()
         closeRing()
@@ -1176,7 +1181,7 @@ class OverlayService : Service() {
         canvas?.typing = true
         // Over the PC the panel gives the front USB keyboard to Windows; while typing, to us.
         panel?.frontUsbToAndroid()
-        textEditor().open(x, y, text, color, size, sizeIndex, period, snap)
+        textEditor().open(x, y, text, color, size, sizeIndex, period, snap, font, letterSize)
     }
 
     private fun onTextDone(d: TextEditor.Draft?) {
@@ -1185,11 +1190,12 @@ class OverlayService : Service() {
         ink.typing = false
         lastActivity = SystemClock.uptimeMillis()
         if (d != null && d.sizeIndex >= 0) prefs.textSize = d.sizeIndex
+        if (d != null && d.font >= 0) if (d.period > 0f) prefs.textFontRuled = d.font else prefs.textFontPlain = d.font
         val s = textInHand
         textInHand = null
         when {
-            s != null -> ink.endTextEdit(s, d?.text, d?.color ?: s.color, d?.size ?: 0f, d?.x ?: 0f, d?.y ?: 0f, d?.period ?: 0f)
-            d != null && d.text.isNotEmpty() -> ink.addText(d.text, d.color, d.size, d.x, d.y, d.period)
+            s != null -> ink.endTextEdit(s, d?.text, d?.color ?: s.color, d?.size ?: 0f, d?.x ?: 0f, d?.y ?: 0f, d?.period ?: 0f, d?.font ?: -1)
+            d != null && d.text.isNotEmpty() -> ink.addText(d.text, d.color, d.size, d.x, d.y, d.period, d.font)
         }
     }
 

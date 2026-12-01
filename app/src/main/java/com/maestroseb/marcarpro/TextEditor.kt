@@ -51,11 +51,11 @@ import kotlin.math.min
  * is a whole number of pixels: a layout places its lines at whole pixels, and rounding each row
  * would drift off the ruling line by line. [width] and [height] are the text's real size.
  */
-internal class TextBody(context: Context, text: String, size: Float, val period: Float = 0f, wrap: Float = 0f) {
+internal class TextBody(context: Context, text: String, size: Float, val period: Float = 0f, wrap: Float = 0f, font: Int = -1) {
     val school = period > 0f
     val scale = if (school) ceil(period) / period else 1f
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-        typeface = if (school) Fonts.school(context) else Fonts.regular(context)
+        typeface = Fonts.text(context, TextFonts.resolve(font, period))
         textSize = size * scale
     }
     val layout: StaticLayout = run {
@@ -119,7 +119,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private val prefs = Prefs(context)
 
     /** What was typed: [text] goes with its top left corner at ([x], [y]) on screen. */
-    class Draft(val text: String, val color: Int, val size: Float, val sizeIndex: Int, val x: Float, val y: Float, val period: Float = 0f)
+    class Draft(val text: String, val color: Int, val size: Float, val sizeIndex: Int, val x: Float, val y: Float, val period: Float = 0f, val font: Int = -1)
 
     /** Null when cancelled. */
     var onDone: ((Draft?) -> Unit)? = null
@@ -172,6 +172,10 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private var size = 0f
     private var sizeIndex = -1
     private var color = Color.BLACK
+    // The text's letter ([TextFonts]), and on the ruling the letter size for each letter.
+    private var font = TextFonts.NORMAL
+    private var letterSize: ((Int) -> Float)? = null
+    private lateinit var fontRow: FontRow
     private var inPlace = false
     private var keyboard = 0
 
@@ -214,13 +218,15 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
      * [period] it is a text on the school ruling, its first line on the row [snap] finds.
      */
     @SuppressLint("ClickableViewAccessibility")
-    fun open(x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f, snap: ((Float) -> Float)? = null) {
+    fun open(x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f, snap: ((Float) -> Float)? = null, font: Int = -1, letterSize: ((Int) -> Float)? = null) {
         if (isOpen) return
         this.x = x
         this.y = y
         this.period = period
         this.snap = snap.takeIf { period > 0f }
         this.color = color
+        this.font = TextFonts.resolve(font, period)
+        this.letterSize = letterSize.takeIf { period > 0f }
         this.size = size
         this.sizeIndex = sizeIndex
         onRow()
@@ -263,7 +269,8 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
                 }
             }
         }
-        bar = TextBar(context, this.color, sizeIndex, inPlace).apply {
+        bar = TextBar(context, this.color, sizeIndex, inPlace, this.font).apply {
+            onFontKey = { showFonts(!fontRow.isShown) }
             onColor = {
                 this@TextEditor.color = it
                 refreshSpot()
@@ -332,6 +339,13 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
             insets
         }
         window.addView(card, FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT))
+        // «Letra»: the three letters, over the bar (under it when the bar is high up).
+        fontRow = FontRow(context, this.font).apply {
+            visibility = View.GONE
+            elevation = card.elevation
+            onPick = { pickFont(it) }
+        }
+        window.addView(fontRow, FrameLayout.LayoutParams(dpi(FontRow.WIDTH_DP), dpi(FontRow.HEIGHT_DP), Gravity.TOP or Gravity.START))
         tail = Tail(context).apply { elevation = card.elevation + dp(0.5f) }
         window.addView(tail, FrameLayout.LayoutParams(dpi(Tail.WIDTH_DP), dpi(Tail.HEIGHT_DP), Gravity.TOP or Gravity.START))
         root = window
@@ -369,8 +383,8 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         val window = root ?: return
         val typed = field.text.toString().trimEnd()
         // On the ruling the rows it was wrapped into are kept as typed lines.
-        val words = if (period > 0f) TextBody(context, typed, size, period, wrapWidth()).lines().trimEnd() else typed
-        val draft = if (commit) Draft(words, color, size, sizeIndex, x, y, period) else null
+        val words = if (period > 0f) TextBody(context, typed, size, period, wrapWidth(), font).lines().trimEnd() else typed
+        val draft = if (commit) Draft(words, color, size, sizeIndex, x, y, period, font) else null
         root = null
         imm.hideSoftInputFromWindow(field.windowToken, 0)
         card.animate().cancel()
@@ -387,14 +401,14 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
 
     // Puts the first line on its row of the ruling.
     // The first line's baseline for this size and ruling, measured once (not on every drag move).
-    private var firstFor = -1f to -1f
+    private var firstFor = Triple(-1f, -1f, -1)
     private var firstAt = 0f
 
     private fun onRow() {
         val row = snap ?: return
-        if (firstFor.first != size || firstFor.second != period) {
-            firstAt = TextBody(context, "x", size, period).firstBaseline
-            firstFor = size to period
+        if (firstFor != Triple(size, period, font)) {
+            firstAt = TextBody(context, "x", size, period, font = font).firstBaseline
+            firstFor = Triple(size, period, font)
         }
         val first = firstAt
         y = row(y + first) - first
@@ -406,6 +420,36 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private fun onSpot(rawX: Float, rawY: Float) =
         rawX >= spotParams.x && rawX < spotParams.x + spotParams.width &&
             rawY >= spotParams.y && rawY < spotParams.y + spotParams.height
+
+    /** Shows or hides the three letters, just over the bar (under it when there is no room above). */
+    private fun showFonts(show: Boolean) {
+        if (!show) {
+            fontRow.visibility = View.GONE
+            bar.fontOpen = false
+            return
+        }
+        val lp = fontRow.layoutParams as FrameLayout.LayoutParams
+        val rowW = dpi(FontRow.WIDTH_DP)
+        val rowH = dpi(FontRow.HEIGHT_DP)
+        val barTop = card.top + card.height - bar.height
+        val left = card.left + bar.fontKeyX().toInt() - dpi(66f)
+        lp.leftMargin = left.coerceIn(0, max(0, rootParams.width - rowW))
+        lp.topMargin = if (card.top - dpi(10f) - rowH >= dpi(EDGE_DP)) card.top - dpi(10f) - rowH else barTop + bar.height + dpi(10f)
+        fontRow.layoutParams = lp
+        fontRow.font = font
+        fontRow.visibility = View.VISIBLE
+        bar.fontOpen = true
+    }
+
+    /** Another letter: on the ruling its small letters fill the rows' body, and it stays on its row. */
+    private fun pickFont(f: Int) {
+        font = f
+        bar.font = f
+        showFonts(false)
+        letterSize?.let { size = it(f) }
+        onRow()
+        refreshSpot()
+    }
 
     /** The bar's keyboard key: from the card to in place, or back (the keyboard goes or comes). */
     private fun switchWriting() {
@@ -447,7 +491,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     /** Shows the words as they are now; the window fits them and stays clear of the card. */
     private fun refreshSpot(attach: Boolean = true) {
         if (!::spot.isInitialized || (attach && !isOpen)) return
-        spot.show(field.text.toString(), size, shownColor(color), period, if (period > 0f) wrapWidth() else 0f)
+        spot.show(field.text.toString(), size, shownColor(color), period, if (period > 0f) wrapWidth() else 0f, font)
         spot.select(field.selectionStart, field.selectionEnd)
         val pad = spot.pad.toInt()
         spotParams.width = spot.boxWidth
@@ -662,10 +706,12 @@ private class TextSpot(context: Context) : View(context) {
     private var shownSize = 0f
     private var shownPeriod = 0f
     private var shownWrap = 0f
+    private var shownFont = -1
 
-    fun show(text: String, size: Float, color: Int, period: Float = 0f, wrap: Float = 0f) {
-        val same = body != null && text == shownText && size == shownSize && period == shownPeriod && abs(wrap - shownWrap) < 1f
-        val b = if (same) body!! else TextBody(context, text, size, period, wrap)
+    fun show(text: String, size: Float, color: Int, period: Float = 0f, wrap: Float = 0f, font: Int = -1) {
+        val same = body != null && text == shownText && size == shownSize && period == shownPeriod && abs(wrap - shownWrap) < 1f && font == shownFont
+        val b = if (same) body!! else TextBody(context, text, size, period, wrap, font)
+        shownFont = font
         b.paint.color = color
         shownText = text
         shownSize = size
@@ -753,7 +799,20 @@ private class TextSpot(context: Context) : View(context) {
 
 /** The writing bar: how to write, the letter size and the colour. A touch outside the text ends it, as in similar apps. */
 @SuppressLint("ViewConstructor")
-private class TextBar(context: Context, private var color: Int, private var sizeIndex: Int, inPlace: Boolean) : View(context) {
+private class TextBar(context: Context, private var color: Int, private var sizeIndex: Int, inPlace: Boolean, font: Int) : View(context) {
+    var onFontKey: (() -> Unit)? = null
+
+    /** The text's letter, shown on the «Letra» key; [fontOpen] while its three letters show. */
+    var font = font
+        set(value) {
+            field = value
+            invalidate()
+        }
+    var fontOpen = false
+        set(value) {
+            field = value
+            invalidate()
+        }
     var onColor: ((Int) -> Unit)? = null
     var onSize: ((Int) -> Unit)? = null
     var onKeyboard: (() -> Unit)? = null
@@ -787,12 +846,28 @@ private class TextBar(context: Context, private var color: Int, private var size
     private val dotW = dp(DOT_STEP_DP)
     private val gap = dp(GAP_DP)
 
-    // Three groups from the left, split by hairlines: the keyboard key, the sizes, the colours.
-    // From the left, so the keyboard icon lines up with the words on the card above it.
+    // Four groups from the left, split by hairlines: the keyboard key, the letter, the sizes, the
+    // colours. From the left, so the keyboard icon lines up with the words on the card above it.
     private val ox = dp(PAD_DP)
     private val keyX get() = ox + keyW / 2
     private val firstDivider get() = ox + keyW + gap
-    private fun sizeX(i: Int) = firstDivider + gap + sizeW * (i + 0.5f)
+    private val fontW = dp(FONT_DP)
+    private val fontX get() = firstDivider + gap + fontW / 2
+    private val fontDivider get() = fontX + fontW / 2 + gap
+    private fun sizeX(i: Int) = fontDivider + gap + sizeW * (i + 0.5f)
+
+    /** Where the «Letra» key's middle is, from the bar's left. */
+    fun fontKeyX() = fontX
+    private val fontLabel = context.getString(R.string.font_label)
+    private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Fonts.regular(context)
+        textAlign = Paint.Align.CENTER
+        textSize = dp(11f)
+    }
+    private val sample = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = dp(20f)
+    }
     private val secondDivider get() = sizeX(TextEditor.SIZES_DP.lastIndex) + sizeW / 2 + gap
     private val swatchX get() = secondDivider + gap + keyW / 2
 
@@ -827,7 +902,20 @@ private class TextBar(context: Context, private var color: Int, private var size
         fill.color = Chrome.hairline
         val half = dp(14f)
         canvas.drawRect(firstDivider - dp(0.5f), cy - half, firstDivider + dp(0.5f), cy + half, fill)
+        canvas.drawRect(fontDivider - dp(0.5f), cy - half, fontDivider + dp(0.5f), cy + half, fill)
         canvas.drawRect(secondDivider - dp(0.5f), cy - half, secondDivider + dp(0.5f), cy + half, fill)
+
+        // «Letra»: «Aa» in the text's letter, and its name.
+        if (fontOpen) {
+            fill.color = Chrome.pressed
+            box.set(fontX - fontW / 2, cy - keyW / 2, fontX + fontW / 2, cy + keyW / 2)
+            canvas.drawRoundRect(box, corner, corner, fill)
+        }
+        sample.typeface = Fonts.text(context, font)
+        sample.color = Chrome.text
+        canvas.drawText("Aa", fontX, cy - dp(3f), sample)
+        small.color = Chrome.hint
+        canvas.drawText(fontLabel, fontX, cy + dp(15f), small)
 
         // The sizes, as "Aa" at their real proportions and in the chosen ink.
         val ink = readable(color)
@@ -863,6 +951,7 @@ private class TextBar(context: Context, private var color: Int, private var size
 
     private fun itemAt(x: Float, y: Float): Int {
         if (abs(x - keyX) <= keyW / 2 + gap) return KEY
+        if (abs(x - fontX) <= fontW / 2 + gap / 2) return FONT
         if (!sizesOff) for (i in TextEditor.SIZES_DP.indices) if (abs(x - sizeX(i)) <= sizeW / 2) return SIZE + i
         // The grid's outer rows reach to the bar's edges, so a slightly high or low touch still counts.
         for (i in Presets.COLORS.indices) {
@@ -884,6 +973,7 @@ private class TextBar(context: Context, private var color: Int, private var size
     private fun pick(item: Int) {
         when {
             item == KEY -> onKeyboard?.invoke()
+            item == FONT -> onFontKey?.invoke()
             item >= COLOUR -> {
                 color = Presets.COLORS[item - COLOUR]
                 onColor?.invoke(color)
@@ -899,8 +989,9 @@ private class TextBar(context: Context, private var color: Int, private var size
     companion object {
         const val HEIGHT_DP = 64f
 
-        /** All its keys, with the side margins: 2 × 12 + 44 + 4 × 10 + 3 × 52 + 44 + 6 + 4 × 30. */
-        const val WIDTH_DP = 434f
+        /** All its keys, with the side margins: 2 × 12 + 44 + 6 × 10 + 64 + 3 × 52 + 44 + 6 + 4 × 30. */
+        const val WIDTH_DP = 518f
+        private const val FONT_DP = 64f
         private const val PAD_DP = 12f
         private const val KEY_DP = 44f
         private const val SIZE_DP = 52f
@@ -916,8 +1007,81 @@ private class TextBar(context: Context, private var color: Int, private var size
         private val LETTERS_DP = floatArrayOf(17f, 23f, 30f)
         private const val NOTHING = -1
         private const val KEY = 0
+        private const val FONT = 1
         private const val SIZE = 10
         private const val COLOUR = 20
+    }
+}
+
+/** The three letters a text may have, each writing «mamá», the chosen one tinted; a tap picks one. */
+@SuppressLint("ViewConstructor")
+private class FontRow(context: Context, font: Int) : View(context) {
+    var onPick: ((Int) -> Unit)? = null
+    var font = font
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    private val names = TextFonts.NAMES.map { context.getString(it) }
+    private val word = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = dp(26f)
+    }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Fonts.regular(context)
+        textAlign = Paint.Align.CENTER
+        textSize = dp(12f)
+    }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(2f) }
+    private val box = RectF()
+    private var downOn = -1
+
+    init {
+        background = GradientDrawable().apply {
+            setColor(Chrome.surface)
+            cornerRadius = dp(18f)
+            setStroke(dpi(1f), Chrome.hairline)
+        }
+    }
+
+    private fun option(i: Int) = box.apply {
+        val l = dp(8f + 116f * i)
+        set(l, dp(8f), l + dp(108f), height - dp(8f))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        for (i in 0..2) {
+            val o = option(i)
+            if (i == font) {
+                fill.color = ColorUtils.setAlphaComponent(OrbStyle.TEAL, 0x24)
+                canvas.drawRoundRect(o, dp(12f), dp(12f), fill)
+                ring.color = OrbStyle.TEAL
+                canvas.drawRoundRect(o, dp(12f), dp(12f), ring)
+            }
+            word.typeface = Fonts.text(context, i)
+            word.color = Chrome.text
+            canvas.drawText("mamá", o.centerX(), o.top + dp(36f), word)
+            label.color = if (i == font) TEAL_INK else Chrome.hint
+            canvas.drawText(names[i], o.centerX(), o.bottom - dp(9f), label)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val at = (0..2).firstOrNull { option(it).contains(e.x, e.y) } ?: -1
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> downOn = at
+            MotionEvent.ACTION_UP -> if (at >= 0 && at == downOn) onPick?.invoke(at)
+        }
+        return true
+    }
+
+    companion object {
+        const val WIDTH_DP = 364f
+        const val HEIGHT_DP = 84f
+        private const val TEAL_INK = 0xFF2F6E6B.toInt()
     }
 }
 
