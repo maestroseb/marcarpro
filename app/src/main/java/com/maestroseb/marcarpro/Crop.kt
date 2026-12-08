@@ -103,7 +103,7 @@ internal class CropView(context: Context, private val shot: Bitmap, private val 
         canvas.drawText(label, r.centerX() - tw / 2, r.centerY() - (text.descent() + text.ascent()) / 2, text)
     }
 
-    /** The buttons go under the box (above it near the bottom); before a box, a hint at the top. */
+    /** The buttons go centred under the box (above it near the bottom); before a box, a hint at the top. */
     private fun layoutButtons() {
         val h = dp(48f)
         val gap = dp(12f)
@@ -121,9 +121,11 @@ internal class CropView(context: Context, private val shot: Bitmap, private val 
         var top = box.bottom + dp(18f)
         if (top + h > height - dp(8f)) top = box.top - dp(18f) - h
         if (top < dp(8f)) top = box.bottom - dp(18f) - h
-        val right = min(max(box.right, takeW + gap + cancelW + dp(8f)), width - dp(8f))
-        takeRect.set(right - takeW, top, right, top + h)
-        cancelRect.set(takeRect.left - gap - cancelW, top, takeRect.left - gap, top + h)
+        // Centred under the box (the teacher's wish, 2026-12-08), kept on the screen.
+        val both = cancelW + gap + takeW
+        val left = (box.centerX() - both / 2).coerceIn(dp(8f), max(dp(8f), width - both - dp(8f)))
+        cancelRect.set(left, top, left + cancelW, top + h)
+        takeRect.set(cancelRect.right + gap, top, cancelRect.right + gap + takeW, top + h)
     }
 
     @SuppressLint("ClickableViewAccessibility")
