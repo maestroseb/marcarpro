@@ -71,19 +71,27 @@ internal class WindowsBeacon(
                 soTimeout = RECEIVE_TIMEOUT_MS
                 bind(InetSocketAddress(PORT))
             }
-        }.getOrNull() ?: return // port taken or no network: nothing to listen to
+        }.onFailure { android.util.Log.w("MarcarBeacon", "cannot listen on $PORT: $it") }.getOrNull() ?: return // port taken or no network: nothing to listen to
+        android.util.Log.i("MarcarBeacon", "listening on $PORT")
         socket = sock
         if (!running) {
             sock.close()
             return
         }
+        var logged = 0
         val buf = ByteArray(MAX_BYTES + 1)
         val dgram = DatagramPacket(buf, buf.size)
         while (running) {
             try {
                 dgram.length = buf.size
                 sock.receive(dgram)
-                val p = parse(String(dgram.data, 0, dgram.length, Charsets.ISO_8859_1)) ?: continue
+                val text = String(dgram.data, 0, dgram.length, Charsets.ISO_8859_1)
+                val p = parse(text)
+                if (logged < 20) {
+                    logged++
+                    android.util.Log.i("MarcarBeacon", "heard from ${dgram.address?.hostAddress}: ${if (p == null) "(not ours) " + text.take(40) else text}")
+                }
+                p ?: continue
                 val at = SystemClock.elapsedRealtime()
                 val from = dgram.address
                 handler.post { if (running) hear(p, at, from) }

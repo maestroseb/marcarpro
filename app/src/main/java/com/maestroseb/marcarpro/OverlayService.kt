@@ -2131,8 +2131,15 @@ class OverlayService : Service() {
             applyAside()
             if (!active && external) toast(if (paused) R.string.mode_use_pc else R.string.mode_write_pc)
         }
+        val state = "external=$external paired=$id active=$active pupils=${id != null && beacon.isPupils(id, now)}"
+        if (state != lastWindowsState) {
+            lastWindowsState = state
+            android.util.Log.i("MarcarBeacon", state)
+        }
         syncRelay(beacon, id, active, now)
     }
+
+    private var lastWindowsState = ""
 
     private var pupilsRelay: PupilsRelay? = null
 
