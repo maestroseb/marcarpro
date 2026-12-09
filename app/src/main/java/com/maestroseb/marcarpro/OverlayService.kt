@@ -79,6 +79,8 @@ class OverlayService : Service() {
         private const val UPDATE_FIRST_CHECK_MS = 60_000L
         private const val FRESH_START_MS = 10L * 60 * 1000
         private const val UPDATE_TICK_MS = 10L * 60 * 1000
+        private const val WINDOWS_TICK_MS = 3000L
+        private const val WINDOWS_ASK_GAP_MS = 7000L
         private const val VERSION_ANSWER_MS = 4000L
         private const val UPDATE_IDLE_MS = 30L * 60 * 1000
 
@@ -332,6 +334,7 @@ class OverlayService : Service() {
         wm = getSystemService(WindowManager::class.java)
         prefs = Prefs(this)
         whiteboards = Boards(filesDir, prefs)
+        windowsListener = WindowsBeacon(this, handler) { checkWindows() }.also { it.start() }
         val gone = whiteboards.tidy()
         val keep = whiteboards.ids
         io.execute {
@@ -347,10 +350,11 @@ class OverlayService : Service() {
         screenRect = Rect(0, 0, screen.x, screen.y)
         touch.onSourceChanged = { ext ->
             external = ext
+            checkWindows()
             applyCanvasWindow()
             applyReservation()
             refresh()
-            if (ext) toast(if (paused) R.string.mode_use_pc else R.string.mode_write_pc)
+            if (ext && !asideForWindows) toast(if (paused) R.string.mode_use_pc else R.string.mode_write_pc)
         }
 
         // 1. The ink layer. The saved ink is read off the main thread, so the orb is up at once.
@@ -733,6 +737,8 @@ class OverlayService : Service() {
         TouchRelayService.onConnected = null
         handler.removeCallbacksAndMessages(null)
         panel?.onSourceChanged = null
+        windowsListener?.stop()
+        windowsListener = null
         panel?.stop()
         panelCrop.stop()
         canvas?.settle()
@@ -2069,18 +2075,113 @@ class OverlayService : Service() {
     private fun stepAsideFor(whiteboardApp: Boolean) {
         if (whiteboardApp == asideForWhiteboard) return
         asideForWhiteboard = whiteboardApp
-        if (whiteboardApp) {
+        applyAside()
+    }
+
+    /** Hidden for either reason: SMART's whiteboard in front, or the PC's own Windows Marcar Pro. */
+    private var asideApplied = false
+
+    /** Hides or brings back the ink and the controls according to both reasons together. */
+    private fun applyAside() {
+        val wanted = asideForWhiteboard || asideForWindows
+        if (wanted == asideApplied) return
+        asideApplied = wanted
+        if (wanted) {
             textEditor?.finish(commit = true)
             if (whiteboard) toggleWhiteboard()
             closeRing()
             closeColors()
             canvas?.visibility = View.INVISIBLE
             showControls(false)
+            // The PC is what is touched now: nothing of ours may keep its touches.
+            if (asideForWindows) releaseAreas()
         } else {
             if (!inkAway) canvas?.visibility = View.VISIBLE
             showControls(true)
+            reserveControls()
+        }
+        applyReservation()
+    }
+
+    // region The PC's Windows Marcar Pro
+
+    private var windowsListener: WindowsBeacon? = null
+    private var asideForWindows = false
+    private val ignoredWindows = HashSet<String>()
+    private var lastWindowsAsk = 0L
+    private val windowsTick = Runnable { checkWindows() }
+
+    /**
+     * Looks at what the PC has announced: pairs with it when this panel has none yet, and steps
+     * aside while the paired PC shows its own Marcar Pro on the screen. Runs on every packet, when
+     * the source changes and every 3 s while paired and on the PC (silence = it died without `off`).
+     */
+    private fun checkWindows() {
+        val beacon = windowsListener ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (external && prefs.windowsPairedId == null) pairWindows(beacon, now)
+        val id = prefs.windowsPairedId
+        val active = external && id != null && beacon.isActive(id, now)
+        handler.removeCallbacks(windowsTick)
+        if (external && id != null) handler.postDelayed(windowsTick, WINDOWS_TICK_MS)
+        if (active != asideForWindows) {
+            asideForWindows = active
+            applyAside()
+            if (!active && external) toast(if (paused) R.string.mode_use_pc else R.string.mode_write_pc)
         }
     }
+
+    private fun pairWindows(beacon: WindowsBeacon, now: Long) {
+        val near = beacon.recent(now)
+        if (near.isEmpty()) return
+        if (near.size == 1) {
+            pairWith(near[0].first, near[0].second)
+            toast(getString(R.string.windows_paired, near[0].second), long = true)
+            return
+        }
+        // Several PCs on the network: ask about the most recent one not ignored, one at a time.
+        if (now - lastWindowsAsk < WINDOWS_ASK_GAP_MS) return
+        val (id, name) = near.firstOrNull { it.first !in ignoredWindows } ?: return
+        ignoredWindows.add(id) // asked once per run; «Sí» is the only way in
+        lastWindowsAsk = now
+        toast(getString(R.string.windows_ask, name), action = getString(R.string.windows_yes)) {
+            pairWith(id, name)
+            toast(getString(R.string.windows_paired, name), long = true)
+            checkWindows()
+        }
+    }
+
+    private fun pairWith(id: String, name: String) {
+        prefs.windowsPairedId = id
+        prefs.windowsPairedName = name
+    }
+
+    /** From the setup card: forgets the PC; this panel shows its own Marcar Pro again. */
+    private fun forgetWindows() {
+        prefs.forgetWindows()
+        ignoredWindows.clear()
+        checkWindows()
+        setupView?.refresh()
+    }
+
+    /** While aside for the PC, none of our controls may hold back touches meant for it. */
+    private fun releaseAreas() {
+        val ids = listOf(
+            PanelTouch.AREA_INK, PanelTouch.AREA_ORB, PanelTouch.AREA_RING, PanelTouch.AREA_WHITEBOARD,
+            PanelTouch.AREA_TRASH, PanelTouch.AREA_CLOCK, PanelTouch.AREA_PAGES,
+        ) + (0 until Prefs.QUICK_COUNT).map { PanelTouch.AREA_QUICK + it }
+        for (id in ids) panel?.clearArea(id)
+    }
+
+    private fun reserveControls() {
+        orbFloater?.let { reserve(PanelTouch.AREA_ORB, it) }
+        whiteFloater?.let { reserve(PanelTouch.AREA_WHITEBOARD, it) }
+        trashFloater?.let { reserve(PanelTouch.AREA_TRASH, it) }
+        if (pillShown) clockFloater?.let { reserve(PanelTouch.AREA_CLOCK, it) }
+        updateQuick()
+    }
+
+    // endregion
 
     private var inkAway = false
     private var inkAwayAt = 0L
@@ -2093,7 +2194,7 @@ class OverlayService : Service() {
         inkHeld = false
         SaveActivity.onClosed = null
         handler.removeCallbacks(inkBack)
-        if (!asideForWhiteboard) canvas?.visibility = View.VISIBLE
+        if (!asideApplied) canvas?.visibility = View.VISIBLE
     }
 
     // endregion
@@ -2599,7 +2700,7 @@ class OverlayService : Service() {
      * long as we are writing; pausing ("using the PC") gives every touch back to the PC.
      */
     private fun applyReservation() {
-        if (external && !paused) panel?.setArea(PanelTouch.AREA_INK, screenRect) else panel?.clearArea(PanelTouch.AREA_INK)
+        if (external && !paused && !asideForWindows) panel?.setArea(PanelTouch.AREA_INK, screenRect) else panel?.clearArea(PanelTouch.AREA_INK)
     }
 
     /**
@@ -2835,6 +2936,15 @@ class OverlayService : Service() {
                 openSmartInk()
             }
         }
+        prefs.windowsPairedId?.let {
+            list += Setup.Item(
+                getString(R.string.setup_windows, prefs.windowsPairedName ?: "PC"),
+                getString(R.string.setup_windows_why),
+                done = true,
+                optional = true,
+                button = getString(R.string.windows_forget),
+            ) { forgetWindows() }
+        }
         list += Setup.Item(
             getString(R.string.setup_updates),
             getString(R.string.setup_updates_why),
@@ -2994,7 +3104,7 @@ class OverlayService : Service() {
         runCatching { wm.updateViewLayout(f.view, f.params) }
         panel?.clearArea(PanelTouch.AREA_LOCK)
         // Over SMART's own whiteboard the controls stay aside, as they were before the lock.
-        showControls(!asideForWhiteboard)
+        showControls(!asideApplied)
         toast(R.string.lock_off)
     }
 
@@ -3136,6 +3246,7 @@ class OverlayService : Service() {
 
     /** Keeps touches on a floating control from also reaching the PC underneath. */
     private fun reserve(id: Int, f: Floater) {
+        if (asideForWindows) return
         panel?.setArea(id, f.bounds())
     }
 

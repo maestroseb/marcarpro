@@ -12,6 +12,9 @@
 
     <!-- Updates from the project's GitHub releases (see Updater). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Hear the PC's Marcar Pro announcements (UDP broadcast) on Wi-Fi. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- To bring the panel's own cut-outs (ViewSonic's Crop, saved in Notes/Mark) to the whiteboard. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

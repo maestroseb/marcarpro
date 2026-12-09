@@ -259,4 +259,10 @@
     <string name="numberline_whole">Whole numbers</string>
     <string name="numberline_decimals">Decimals</string>
     <string name="tool_ruler">Ruler</string>
+    <string name="windows_paired">Marcar Pro for Windows on %1$s: this panel will step aside while the PC is shown</string>
+    <string name="windows_ask">Does this panel use Marcar Pro for Windows on %1$s?</string>
+    <string name="windows_yes">Yes</string>
+    <string name="setup_windows">Marcar Pro for Windows: %1$s</string>
+    <string name="setup_windows_why">This panel steps aside while the PC shows its own Marcar Pro.</string>
+    <string name="windows_forget">Forget</string>
 </resources>

@@ -141,6 +141,20 @@ internal class Prefs(context: Context) {
         get() = sp.getBoolean("asked_notifications", false)
         set(value) = sp.edit { putBoolean("asked_notifications", value) }
 
+    /** The PC's Windows Marcar Pro this panel listens to (see [WindowsBeacon]); null = not paired. */
+    var windowsPairedId: String?
+        get() = sp.getString("windows_paired_id", null)
+        set(value) = sp.edit { putString("windows_paired_id", value) }
+
+    var windowsPairedName: String?
+        get() = sp.getString("windows_paired_name", null)
+        set(value) = sp.edit { putString("windows_paired_name", value) }
+
+    fun forgetWindows() = sp.edit {
+        remove("windows_paired_id")
+        remove("windows_paired_name")
+    }
+
     /** Centre of a floating control, in screen pixels; [fallback] until it has been moved. */
     fun position(key: String, fallback: Point): Point =
         if (sp.contains("${key}_x")) Point(sp.getInt("${key}_x", 0), sp.getInt("${key}_y", 0)) else fallback

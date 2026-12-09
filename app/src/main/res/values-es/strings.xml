@@ -262,4 +262,10 @@
     <string name="numberline_whole">Enteros</string>
     <string name="numberline_decimals">Decimales</string>
     <string name="tool_ruler">Regla</string>
+    <string name="windows_paired">Marcar Pro de Windows en %1$s: este panel se apartará mientras se vea el PC</string>
+    <string name="windows_ask">¿Este panel usa Marcar Pro de Windows en %1$s?</string>
+    <string name="windows_yes">Sí</string>
+    <string name="setup_windows">Marcar Pro de Windows: %1$s</string>
+    <string name="setup_windows_why">Este panel se aparta mientras el PC muestra su propio Marcar Pro.</string>
+    <string name="windows_forget">Olvidar</string>
 </resources>
