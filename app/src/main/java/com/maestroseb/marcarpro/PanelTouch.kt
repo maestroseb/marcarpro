@@ -275,7 +275,8 @@ internal class PanelTouch(context: Context) {
         const val AREA_CLOCK = 7719
         const val AREA_TIMER = 7720
         const val AREA_LOCK = 7721
-        private val ALL_AREAS = AREA_INK..AREA_LOCK
+        const val AREA_RELAY = 7722
+        private val ALL_AREAS = AREA_INK..AREA_RELAY
         private const val REMOVE = "com.seewo.sdk.internal.command.touch.CmdRemoveNoTouchArea"
         private const val GET_USB = "com.seewo.sdk.internal.command.device.CmdGetUsbSource"
         private const val SET_USB = "com.seewo.sdk.internal.command.device.CmdSetUsbSource"

@@ -6,11 +6,13 @@ import android.os.Handler
 import android.os.SystemClock
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 
 /**
  * Hears the Windows Marcar Pro that runs on the panel's PC (OPS). It announces itself with a tiny
- * UDP broadcast every 2.5 s: `MARCARPRO1|<id>|<computer name>|on` (and `off` when it closes).
+ * UDP broadcast every 2.5 s: `MARCARPRO1|<id>|<computer name>|on` (and `off` when it closes). While
+ * the PC's pupils mode is on, a 5th field follows: `...|on|pupils` (then Android relays the touches).
  * Android cannot see the PC's picture, so this is how it knows it should step aside.
  *
  * One thread blocks in `receive` (1 s timeout so it can stop): no polling, no wake-ups of its
@@ -23,9 +25,9 @@ internal class WindowsBeacon(
     /** Main thread: a packet arrived (the state may have changed). */
     private val onChange: () -> Unit,
 ) {
-    class Packet(val id: String, val name: String, val on: Boolean)
+    class Packet(val id: String, val name: String, val on: Boolean, val pupils: Boolean = false)
 
-    class Seen(val name: String, val at: Long, val on: Boolean)
+    class Seen(val name: String, val at: Long, val on: Boolean, val pupils: Boolean, val addr: InetAddress?)
 
     private val app = context.applicationContext
     private val heard = HashMap<String, Seen>()
@@ -83,7 +85,8 @@ internal class WindowsBeacon(
                 sock.receive(dgram)
                 val p = parse(String(dgram.data, 0, dgram.length, Charsets.ISO_8859_1)) ?: continue
                 val at = SystemClock.elapsedRealtime()
-                handler.post { if (running) hear(p, at) }
+                val from = dgram.address
+                handler.post { if (running) hear(p, at, from) }
             } catch (_: java.net.SocketTimeoutException) {
                 // just the chance to look at `running`
             } catch (_: Exception) {
@@ -93,8 +96,8 @@ internal class WindowsBeacon(
         runCatching { sock.close() }
     }
 
-    private fun hear(p: Packet, at: Long) {
-        heard[p.id] = Seen(p.name, at, p.on)
+    private fun hear(p: Packet, at: Long, from: InetAddress?) {
+        heard[p.id] = Seen(p.name, at, p.on, p.pupils, from)
         // A handful of PCs at most; forget the long silent ones.
         if (heard.size > MAX_KNOWN) heard.entries.removeAll { at - it.value.at > FORGET_MS }
         onChange()
@@ -102,6 +105,13 @@ internal class WindowsBeacon(
 
     /** True when [id] has said `on` within [ACTIVE_MS] and has not said `off` since. */
     fun isActive(id: String, now: Long): Boolean = heard[id]?.let { it.on && now - it.at <= ACTIVE_MS } == true
+
+    /** True when [id] is active (see [isActive]) and its last packet said its pupils mode is on. */
+    fun isPupils(id: String, now: Long): Boolean =
+        heard[id]?.let { it.on && it.pupils && now - it.at <= ACTIVE_MS } == true
+
+    /** Where the last packet of [id] came from (the PC's own address, for the touch relay). */
+    fun addressOf(id: String): InetAddress? = heard[id]?.addr
 
     /** Name of [id] if heard, else null. */
     fun nameOf(id: String): String? = heard[id]?.name
@@ -126,7 +136,7 @@ internal class WindowsBeacon(
         fun parse(text: String?): Packet? {
             if (text == null || text.length > MAX_BYTES) return null
             val parts = text.split('|')
-            if (parts.size != 4 || parts[0] != "MARCARPRO1") return null
+            if ((parts.size != 4 && parts.size != 5) || parts[0] != "MARCARPRO1") return null
             val id = parts[1]
             if (id.length != 16 || !id.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
             val name = parts[2]
@@ -136,7 +146,10 @@ internal class WindowsBeacon(
                 "off" -> false
                 else -> return null
             }
-            return Packet(id.lowercase(), name, on)
+            // The optional 5th field is only ever `pupils`, and only while on.
+            val pupils = parts.size == 5
+            if (pupils && (parts[4] != "pupils" || !on)) return null
+            return Packet(id.lowercase(), name, on, pupils)
         }
     }
 }

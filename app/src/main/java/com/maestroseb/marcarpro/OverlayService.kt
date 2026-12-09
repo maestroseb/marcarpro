@@ -80,6 +80,7 @@ class OverlayService : Service() {
         private const val FRESH_START_MS = 10L * 60 * 1000
         private const val UPDATE_TICK_MS = 10L * 60 * 1000
         private const val WINDOWS_TICK_MS = 3000L
+        private const val RELAY_WATCH_MS = 1000L
         private const val WINDOWS_ASK_GAP_MS = 7000L
         private const val VERSION_ANSWER_MS = 4000L
         private const val UPDATE_IDLE_MS = 30L * 60 * 1000
@@ -739,6 +740,7 @@ class OverlayService : Service() {
         panel?.onSourceChanged = null
         windowsListener?.stop()
         windowsListener = null
+        stopRelay()
         panel?.stop()
         panelCrop.stop()
         canvas?.settle()
@@ -2129,6 +2131,44 @@ class OverlayService : Service() {
             applyAside()
             if (!active && external) toast(if (paused) R.string.mode_use_pc else R.string.mode_write_pc)
         }
+        syncRelay(beacon, id, active, now)
+    }
+
+    private var pupilsRelay: PupilsRelay? = null
+
+    /**
+     * The PC is in pupils mode: Android catches the touches (the whole screen reserved) and sends
+     * them over. Every way out lands here (pupils off, source changed, PC not active, silence for
+     * longer than the beacon's validity), and [checkWindows] runs every second meanwhile.
+     */
+    private fun syncRelay(beacon: WindowsBeacon, id: String?, active: Boolean, now: Long) {
+        val addr = if (id != null) beacon.addressOf(id) else null
+        val wanted = active && external && id != null && addr != null && beacon.isPupils(id, now)
+        val relay = pupilsRelay
+        if (wanted) {
+            if (relay != null) {
+                relay.retarget(addr!!)
+                handler.removeCallbacks(windowsTick)
+                handler.postDelayed(windowsTick, RELAY_WATCH_MS)
+                return
+            }
+            val screen = wm.screenSize()
+            val r = PupilsRelay(this, wm, screen.x, screen.y)
+            pupilsRelay = r
+            r.start(addr!!, id!!)
+            panel?.setArea(PanelTouch.AREA_RELAY, Rect(0, 0, screen.x, screen.y))
+            handler.removeCallbacks(windowsTick)
+            handler.postDelayed(windowsTick, RELAY_WATCH_MS)
+        } else if (relay != null) {
+            stopRelay()
+        }
+    }
+
+    /** Releases the screen at once: catcher gone, area freed. Safe to call when not relaying. */
+    private fun stopRelay() {
+        pupilsRelay?.stop()
+        pupilsRelay = null
+        panel?.clearArea(PanelTouch.AREA_RELAY)
     }
 
     private fun pairWindows(beacon: WindowsBeacon, now: Long) {

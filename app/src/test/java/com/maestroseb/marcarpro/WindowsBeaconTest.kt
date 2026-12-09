@@ -20,6 +20,18 @@ class WindowsBeaconTest {
     }
 
     @Test
+    fun readsThePupilsField() {
+        val p = WindowsBeacon.parse("MARCARPRO1|0123456789abcdef|AULA-3|on|pupils")
+        assertNotNull(p)
+        assertTrue(p!!.on)
+        assertTrue(p.pupils)
+        assertFalse(WindowsBeacon.parse("MARCARPRO1|0123456789abcdef|AULA-3|on")!!.pupils)
+        assertNull(WindowsBeacon.parse("MARCARPRO1|0123456789abcdef|AULA-3|on|other"))
+        assertNull(WindowsBeacon.parse("MARCARPRO1|0123456789abcdef|AULA-3|off|pupils"))
+        assertNull(WindowsBeacon.parse("MARCARPRO1|0123456789abcdef|AULA-3|on|pupils|x"))
+    }
+
+    @Test
     fun ignoresEverythingElse() {
         assertNull(WindowsBeacon.parse(null))
         assertNull(WindowsBeacon.parse(""))
