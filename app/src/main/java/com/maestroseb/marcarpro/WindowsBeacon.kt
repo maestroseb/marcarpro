@@ -14,7 +14,8 @@ import java.net.NetworkInterface
 /**
  * Hears the Windows Marcar Pro that runs on the panel's PC (OPS). It announces itself with a tiny
  * UDP broadcast every 2.5 s: `MARCARPRO1|<id>|<computer name>|on` (and `off` when it closes). While
- * the PC's pupils mode is on, a 5th field follows: `...|on|pupils` (then Android relays the touches).
+ * the PC's pupils mode is on, a 5th field follows: `...|on|pupils` (then Android relays the touches);
+ * while it has no panel yet and shows its [code] on the screen, `...|on|new`.
  * Android cannot see the PC's picture, so this is how it knows it should step aside.
  *
  * School networks often drop the PC's broadcasts on their way to the Wi-Fi, so while the PC is the
@@ -31,9 +32,9 @@ internal class WindowsBeacon(
     /** Main thread: a packet arrived (the state may have changed). */
     private val onChange: () -> Unit,
 ) {
-    class Packet(val id: String, val name: String, val on: Boolean, val pupils: Boolean = false)
+    class Packet(val id: String, val name: String, val on: Boolean, val pupils: Boolean = false, val fresh: Boolean = false)
 
-    class Seen(val name: String, val at: Long, val on: Boolean, val pupils: Boolean, val addr: InetAddress?)
+    class Seen(val name: String, val at: Long, val on: Boolean, val pupils: Boolean, val fresh: Boolean, val addr: InetAddress?)
 
     private val app = context.applicationContext
     private val heard = HashMap<String, Seen>()
@@ -118,12 +119,15 @@ internal class WindowsBeacon(
         var logged = 0
         var nextGreet = 0L
         var greets = 0
+        var pairedWas: String? = null
         val answered = HashMap<InetAddress, Long>()
         val buf = ByteArray(MAX_BYTES + 1)
         val dgram = DatagramPacket(buf, buf.size)
         while (running) {
             val s = seeking
             val t = SystemClock.elapsedRealtime()
+            if (s != null && s.pairedId != pairedWas) nextGreet = 0L // just paired (or told to forget): it must know now
+            pairedWas = s?.pairedId
             if (s == null) {
                 nextGreet = 0L
                 greets = 0
@@ -163,7 +167,7 @@ internal class WindowsBeacon(
     }
 
     private fun hear(p: Packet, at: Long, from: InetAddress?) {
-        heard[p.id] = Seen(p.name, at, p.on, p.pupils, from)
+        heard[p.id] = Seen(p.name, at, p.on, p.pupils, p.fresh, from)
         // A handful of PCs at most; forget the long silent ones.
         if (heard.size > MAX_KNOWN) heard.entries.removeAll { at - it.value.at > FORGET_MS }
         onChange()
@@ -182,9 +186,9 @@ internal class WindowsBeacon(
     /** Name of [id] if heard, else null. */
     fun nameOf(id: String): String? = heard[id]?.name
 
-    /** Ids heard `on` within [within] ms, most recently heard first, with their names. */
+    /** Ids of PCs showing their [code] within [within] ms, most recently heard first, with their names. */
     fun recent(now: Long, within: Long = PAIR_WINDOW_MS): List<Pair<String, String>> =
-        heard.entries.filter { it.value.on && now - it.value.at <= within }
+        heard.entries.filter { it.value.on && it.value.fresh && now - it.value.at <= within }
             .sortedByDescending { it.value.at }
             .map { it.key to it.value.name }
 
@@ -202,6 +206,13 @@ internal class WindowsBeacon(
         private const val MAX_KNOWN = 32
         private const val FORGET_MS = 60_000L
 
+        /**
+         * The three-digit number the PC [id] shows until it has a panel (same sum in beacon.rs): the
+         * schools' PCs are clones with the same name, so this is what tells one classroom from another.
+         */
+        fun code(id: String): String =
+            (java.lang.Long.remainderUnsigned(java.lang.Long.parseUnsignedLong(id, 16), 900L) + 100L).toString()
+
         /** Only exact `MARCARPRO1|<16 hex>|<name>|on/off` packets; anything else is null. */
         fun parse(text: String?): Packet? {
             if (text == null || text.length > MAX_BYTES) return null
@@ -216,10 +227,10 @@ internal class WindowsBeacon(
                 "off" -> false
                 else -> return null
             }
-            // The optional 5th field is only ever `pupils`, and only while on.
-            val pupils = parts.size == 5
-            if (pupils && (parts[4] != "pupils" || !on)) return null
-            return Packet(id.lowercase(), name, on, pupils)
+            // The optional 5th field is only ever `pupils` or `new`, and only while on.
+            val extra = parts.getOrNull(4)
+            if (extra != null && (!on || (extra != "pupils" && extra != "new"))) return null
+            return Packet(id.lowercase(), name, on, pupils = extra == "pupils", fresh = extra == "new")
         }
     }
 }

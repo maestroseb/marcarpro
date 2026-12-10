@@ -32,6 +32,15 @@ class WindowsBeaconTest {
     }
 
     @Test
+    fun readsTheNewFieldAndItsNumber() {
+        val p = WindowsBeacon.parse("MARCARPRO1|0123456789abcdef|AULA-3|on|new")
+        assertTrue(p!!.fresh)
+        assertFalse(p.pupils)
+        assertNull(WindowsBeacon.parse("MARCARPRO1|0123456789abcdef|AULA-3|off|new"))
+        assertEquals((java.math.BigInteger("f87d4a1e6624c4ca", 16).mod(java.math.BigInteger("900")).toInt() + 100).toString(), WindowsBeacon.code("f87d4a1e6624c4ca"))
+    }
+
+    @Test
     fun ignoresEverythingElse() {
         assertNull(WindowsBeacon.parse(null))
         assertNull(WindowsBeacon.parse(""))

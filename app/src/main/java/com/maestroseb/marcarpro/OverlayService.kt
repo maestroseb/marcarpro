@@ -352,6 +352,7 @@ class OverlayService : Service() {
         screenRect = Rect(0, 0, screen.x, screen.y)
         touch.onSourceChanged = { ext ->
             external = ext
+            if (ext) askedWindows.clear()
             checkWindows()
             applyCanvasWindow()
             applyReservation()
@@ -2185,12 +2186,12 @@ class OverlayService : Service() {
         val near = beacon.recent(now)
         if (near.isEmpty()) return
         // The network may carry other classrooms' PCs, and the touches of this panel will go to the
-        // paired one: always ask, once and for all, about the most recent one, one at a time.
+        // paired one: ask, once and for all, whether its number is on this very screen.
         if (now - lastWindowsAsk < WINDOWS_ASK_GAP_MS) return
         val (id, name) = near.firstOrNull { (askedWindows[it.first] ?: 0) < WINDOWS_ASKS } ?: return
         askedWindows[id] = (askedWindows[id] ?: 0) + 1 // a few times per run; «Sí» is the only way in
         lastWindowsAsk = now
-        toast(getString(R.string.windows_ask, name), action = getString(R.string.windows_yes)) {
+        toast(getString(R.string.windows_ask, WindowsBeacon.code(id)), action = getString(R.string.windows_yes)) {
             pairWith(id, name)
             toast(getString(R.string.windows_paired, name), long = true)
             checkWindows()
