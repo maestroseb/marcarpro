@@ -137,7 +137,7 @@ internal class WindowsBeacon(
                 sock.receive(dgram)
                 val text = String(dgram.data, 0, dgram.length, Charsets.ISO_8859_1)
                 val p = parse(text)
-                if (logged < 20) {
+                if (logged < 20 && !text.startsWith("MARCARPRO1|hello|")) {
                     logged++
                     android.util.Log.i("MarcarBeacon", "heard from ${dgram.address?.hostAddress}: ${if (p == null) "(not ours) " + text.take(40) else text}")
                 }

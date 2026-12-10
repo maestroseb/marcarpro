@@ -3,6 +3,8 @@ package com.maestroseb.marcarpro
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -48,6 +50,7 @@ internal class PupilsRelay(
     private var windowsId = ""
     private var view: View? = null
     private var sender: Thread? = null
+    private var locks: List<WifiManager.WifiLock> = emptyList()
 
     // Main thread only: what each pointer id was classified as when it went down (0 none, 1 write, 2 erase).
     private val kinds = IntArray(MAX_POINTERS)
@@ -84,9 +87,29 @@ internal class PupilsRelay(
             PixelFormat.TRANSPARENT,
         ).apply { gravity = Gravity.TOP or Gravity.START; title = "Marcar Pro relay" }
         if (runCatching { wm.addView(catcher, lp) }.isSuccess) view = catcher
+        holdWifi()
         sender = Thread(::send, "pupils-relay").apply {
             isDaemon = true
             start()
+        }
+    }
+
+    /** The Wi-Fi's power saving delivers in bursts (lines that jump): off while the pupils write. */
+    @Suppress("DEPRECATION")
+    private fun holdWifi() {
+        val wifi = app.getSystemService(WifiManager::class.java) ?: return
+        val modes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF, WifiManager.WIFI_MODE_FULL_LOW_LATENCY)
+        } else {
+            listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF)
+        }
+        locks = modes.mapNotNull { mode ->
+            runCatching {
+                wifi.createWifiLock(mode, "marcarpro-relay-$mode").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
         }
     }
 
@@ -98,6 +121,8 @@ internal class PupilsRelay(
     /** Main thread. Removes the catcher and stops the sender; safe to call twice. */
     fun stop() {
         running = false
+        locks.forEach { l -> runCatching { if (l.isHeld) l.release() } }
+        locks = emptyList()
         view?.let { runCatching { wm.removeView(it) } }
         view = null
         runCatching { queue.offer(Buf()) } // wakes the sender at once
@@ -111,6 +136,8 @@ internal class PupilsRelay(
         if (!running) return
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // Each report as it comes, not gathered until the next screen frame.
+                view?.requestUnbufferedDispatch(e)
                 val i = e.actionIndex
                 kinds[slot(e.getPointerId(i))] = classify(e, i)
                 add(e, i, 'd', -1)
@@ -229,6 +256,8 @@ internal class PupilsRelay(
 
     private fun send() {
         val sock = try { DatagramSocket() } catch (_: Exception) { return }
+        runCatching { sock.trafficClass = 0xB8 } // real-time traffic: Wi-Fi sends it ahead of the rest
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
         val out = ByteArray(MAX_BODY + 128)
         var seq = 0
         try {
@@ -271,7 +300,7 @@ internal class PupilsRelay(
     companion object {
         /** Shared with the Windows app (native/marcar/src/relay.rs). */
         const val PORT = 47812
-        const val KEEP_ALIVE_MS = 300L
+        const val KEEP_ALIVE_MS = 100L
         private const val MAX_BODY = 1200
         private const val MAX_POINTERS = 32
         private const val POOL = 16

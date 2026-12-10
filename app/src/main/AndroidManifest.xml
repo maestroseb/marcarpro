@@ -4,6 +4,8 @@
 
     <!-- Draw over other apps. Can also be granted without the UI:
          adb shell appops set com.maestroseb.marcarpro SYSTEM_ALERT_WINDOW allow -->
+    <!-- Keeps the Wi-Fi out of power saving while pupils write on the PC (PupilsRelay). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
