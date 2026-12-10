@@ -153,7 +153,13 @@ internal class Prefs(context: Context) {
     fun forgetWindows() = sp.edit {
         remove("windows_paired_id")
         remove("windows_paired_name")
+        remove("windows_paired_addr")
     }
+
+    /** Last address the paired PC spoke from: Android greets it there directly (no broadcast needed). */
+    var windowsPairedAddr: String?
+        get() = sp.getString("windows_paired_addr", null)
+        set(value) = sp.edit { putString("windows_paired_addr", value) }
 
     /** Centre of a floating control, in screen pixels; [fallback] until it has been moved. */
     fun position(key: String, fallback: Point): Point =

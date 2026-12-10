@@ -81,7 +81,8 @@ class OverlayService : Service() {
         private const val UPDATE_TICK_MS = 10L * 60 * 1000
         private const val WINDOWS_TICK_MS = 3000L
         private const val RELAY_WATCH_MS = 1000L
-        private const val WINDOWS_ASK_GAP_MS = 7000L
+        private const val WINDOWS_ASK_GAP_MS = 20_000L
+        private const val WINDOWS_ASKS = 3
         private const val VERSION_ANSWER_MS = 4000L
         private const val UPDATE_IDLE_MS = 30L * 60 * 1000
 
@@ -2109,8 +2110,8 @@ class OverlayService : Service() {
 
     private var windowsListener: WindowsBeacon? = null
     private var asideForWindows = false
-    private val ignoredWindows = HashSet<String>()
-    private var lastWindowsAsk = 0L
+    private val askedWindows = HashMap<String, Int>()
+    private var lastWindowsAsk = -WINDOWS_ASK_GAP_MS
     private val windowsTick = Runnable { checkWindows() }
 
     /**
@@ -2124,6 +2125,8 @@ class OverlayService : Service() {
         if (external && prefs.windowsPairedId == null) pairWindows(beacon, now)
         val id = prefs.windowsPairedId
         val active = external && id != null && beacon.isActive(id, now)
+        if (active) beacon.addressOf(id!!)?.hostAddress?.let { if (it != prefs.windowsPairedAddr) prefs.windowsPairedAddr = it }
+        beacon.seek(external, active, id, prefs.windowsPairedAddr)
         handler.removeCallbacks(windowsTick)
         if (external && id != null) handler.postDelayed(windowsTick, WINDOWS_TICK_MS)
         if (active != asideForWindows) {
@@ -2181,15 +2184,11 @@ class OverlayService : Service() {
     private fun pairWindows(beacon: WindowsBeacon, now: Long) {
         val near = beacon.recent(now)
         if (near.isEmpty()) return
-        if (near.size == 1) {
-            pairWith(near[0].first, near[0].second)
-            toast(getString(R.string.windows_paired, near[0].second), long = true)
-            return
-        }
-        // Several PCs on the network: ask about the most recent one not ignored, one at a time.
+        // The network may carry other classrooms' PCs, and the touches of this panel will go to the
+        // paired one: always ask, once and for all, about the most recent one, one at a time.
         if (now - lastWindowsAsk < WINDOWS_ASK_GAP_MS) return
-        val (id, name) = near.firstOrNull { it.first !in ignoredWindows } ?: return
-        ignoredWindows.add(id) // asked once per run; «Sí» is the only way in
+        val (id, name) = near.firstOrNull { (askedWindows[it.first] ?: 0) < WINDOWS_ASKS } ?: return
+        askedWindows[id] = (askedWindows[id] ?: 0) + 1 // a few times per run; «Sí» is the only way in
         lastWindowsAsk = now
         toast(getString(R.string.windows_ask, name), action = getString(R.string.windows_yes)) {
             pairWith(id, name)
@@ -2206,7 +2205,7 @@ class OverlayService : Service() {
     /** From the setup card: forgets the PC; this panel shows its own Marcar Pro again. */
     private fun forgetWindows() {
         prefs.forgetWindows()
-        ignoredWindows.clear()
+        askedWindows.clear()
         checkWindows()
         setupView?.refresh()
     }

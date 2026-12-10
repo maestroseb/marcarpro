@@ -8,12 +8,18 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 
 /**
  * Hears the Windows Marcar Pro that runs on the panel's PC (OPS). It announces itself with a tiny
  * UDP broadcast every 2.5 s: `MARCARPRO1|<id>|<computer name>|on` (and `off` when it closes). While
  * the PC's pupils mode is on, a 5th field follows: `...|on|pupils` (then Android relays the touches).
  * Android cannot see the PC's picture, so this is how it knows it should step aside.
+ *
+ * School networks often drop the PC's broadcasts on their way to the Wi-Fi, so while the PC is the
+ * source we also greet it (`MARCARPRO1|hello|<paired id or ->`) by broadcast, by multicast and at its
+ * last address; a PC that hears the greeting answers straight to us from then on.
  *
  * One thread blocks in `receive` (1 s timeout so it can stop): no polling, no wake-ups of its
  * own. What is heard is handed to the main thread, where [heard] lives; call [isActive] and
@@ -54,6 +60,35 @@ internal class WindowsBeacon(
         }
     }
 
+    private class Seek(val connected: Boolean, val pairedId: String?, val known: String?)
+
+    @Volatile private var seeking: Seek? = null
+
+    /** Main thread: greet the PC while it is the source ([on]); seldom once it is heard ([connected]). */
+    fun seek(on: Boolean, connected: Boolean, pairedId: String?, known: String?) {
+        seeking = if (on) Seek(connected, pairedId, known) else null
+    }
+
+    private fun greet(sock: DatagramSocket, s: Seek) {
+        val to = LinkedHashSet<InetAddress>()
+        runCatching { s.known?.let { to.add(InetAddress.getByName(it)) } }
+        if (!s.connected) {
+            runCatching { to.add(InetAddress.getByName("255.255.255.255")) }
+            runCatching {
+                for (net in NetworkInterface.getNetworkInterfaces()) {
+                    if (net.isUp && !net.isLoopback) net.interfaceAddresses.forEach { a -> a.broadcast?.let(to::add) }
+                }
+            }
+            runCatching { to.add(InetAddress.getByName(GROUP)) }
+        }
+        to.forEach { hello(sock, s, it) }
+    }
+
+    private fun hello(sock: DatagramSocket, s: Seek, to: InetAddress) {
+        val msg = "MARCARPRO1|hello|${s.pairedId ?: "-"}".toByteArray(Charsets.ISO_8859_1)
+        runCatching { sock.send(DatagramPacket(msg, msg.size, to, PORT)) }
+    }
+
     /** Main thread. */
     fun stop() {
         running = false
@@ -65,7 +100,7 @@ internal class WindowsBeacon(
 
     private fun listen() {
         val sock = runCatching {
-            DatagramSocket(null).apply {
+            MulticastSocket(null).apply {
                 reuseAddress = true
                 broadcast = true
                 soTimeout = RECEIVE_TIMEOUT_MS
@@ -78,10 +113,25 @@ internal class WindowsBeacon(
             sock.close()
             return
         }
+        @Suppress("DEPRECATION")
+        runCatching { sock.joinGroup(InetAddress.getByName(GROUP)) }
         var logged = 0
+        var nextGreet = 0L
+        var greets = 0
+        val answered = HashMap<InetAddress, Long>()
         val buf = ByteArray(MAX_BYTES + 1)
         val dgram = DatagramPacket(buf, buf.size)
         while (running) {
+            val s = seeking
+            val t = SystemClock.elapsedRealtime()
+            if (s == null) {
+                nextGreet = 0L
+                greets = 0
+            } else if (t >= nextGreet) {
+                greet(sock, s)
+                greets++
+                nextGreet = t + if (s.connected) GREET_KEEP_MS else if (greets < 12) GREET_MS else GREET_SLOW_MS
+            }
             try {
                 dgram.length = buf.size
                 sock.receive(dgram)
@@ -94,6 +144,14 @@ internal class WindowsBeacon(
                 p ?: continue
                 val at = SystemClock.elapsedRealtime()
                 val from = dgram.address
+                // Our PC (or any, while we have none) spoke: tell it where we are, so it talks to us directly.
+                if (s != null && from != null && (s.pairedId == null || s.pairedId == p.id) &&
+                    at - (answered[from] ?: -GREET_KEEP_MS) >= GREET_KEEP_MS
+                ) {
+                    if (answered.size > MAX_KNOWN) answered.clear()
+                    answered[from] = at
+                    hello(sock, s, from)
+                }
                 handler.post { if (running) hear(p, at, from) }
             } catch (_: java.net.SocketTimeoutException) {
                 // just the chance to look at `running`
@@ -133,6 +191,10 @@ internal class WindowsBeacon(
     companion object {
         /** Shared with the Windows app (native/marcar/src/beacon.rs). */
         const val PORT = 47811
+        private const val GROUP = "239.77.80.49"
+        private const val GREET_MS = 5000L
+        private const val GREET_KEEP_MS = 15_000L
+        private const val GREET_SLOW_MS = 30_000L
         const val ACTIVE_MS = 7000L
         const val PAIR_WINDOW_MS = 8000L
         private const val RECEIVE_TIMEOUT_MS = 1000
