@@ -1427,6 +1427,12 @@ class OverlayService : Service() {
             toast(if (binned) R.string.quick_to_bin else R.string.whiteboard_on, long = binned)
         } else {
             keepThumb()
+            // Pupils write on the whiteboard; back on the screen the finger is for the apps or the PC again
+            // (the user, 2026-12-11). Not on the way to a cut-out, which comes back to the whiteboard.
+            if (!cropping && prefs.fingerMode == FingerMode.WRITE) {
+                prefs.fingerMode = FingerMode.APPS
+                canvas?.fingersWrite = false
+            }
             whiteboard = false
             showPage(underPage, now = true)
             // Back to the cursor if that is where the teacher came from (not when a cut-out is on its way).
