@@ -71,6 +71,34 @@ class WordGrouperTest {
     }
 
     @Test
+    fun `three quick scribbles one under the other are three objects`() {
+        // Measured on the photo of a panel (2026-12-11), in every order they may have been written.
+        val a = listOf(770, 270, 1120, 520)
+        val b = listOf(930, 530, 1195, 700)
+        val c = listOf(1170, 0, 1325, 480)
+        for (order in listOf(listOf(a, b, c), listOf(c, b, a))) {
+            val groups = segment(*order.mapIndexed { i, r -> stroke(r[0], r[1], r[2], r[3], i * 1000L, i * 1000L + 600) }.toTypedArray())
+            assertEquals(listOf(0, 1, 2), groups)
+        }
+    }
+
+    @Test
+    fun `thin bars stay with their figure`() {
+        // "T" with its stem a little below the bar, after a word of that size; then "=".
+        assertEquals(
+            listOf(0, 1, 1),
+            segment(stroke(0, 0, 100, 90, 0, 400), stroke(200, 0, 270, 4, 900, 1100), stroke(233, 10, 238, 90, 1300, 1500)),
+        )
+        assertEquals(
+            listOf(0, 1, 2, 3, 3),
+            segment(
+                stroke(0, 0, 60, 90, 0, 400), stroke(110, 0, 115, 90, 900, 1100), stroke(170, 0, 230, 90, 1500, 1900), // "2 1 3"
+                stroke(300, 35, 360, 38, 2400, 2600), stroke(300, 55, 362, 58, 2800, 3000),
+            ),
+        )
+    }
+
+    @Test
     fun `an i-dot added at the end of the sentence joins its own word`() {
         val groups = segment(
             stroke(0, 40, 30, 80, 0, 300),         // s
