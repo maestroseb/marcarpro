@@ -261,9 +261,9 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     private var pointerId = NO_POINTER
 
     // Ink and erasers are tracked per pointer, so several pupils can write and rub out at once.
-    private class Eraser(var x: Float, var y: Float, val base: Float, var at: Long) {
+    private class Eraser(var x: Float, var y: Float, val base: Float, at: Long) {
         var radius = base
-        var speed = 0f
+        val growth = EraserGrowth(at)
     }
 
     /**
@@ -2498,19 +2498,10 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         invalidate()
     }
 
-    /**
-     * A hand sweeping fast means a big area is going: the eraser grows with the speed, at once,
-     * and shrinks back gently, so careful rubbing keeps the size the teacher chose.
-     */
+    /** The eraser grows with the hand's speed, as seen on screen whatever the zoom ([EraserGrowth]). */
     private fun growEraser(r: Eraser, moved: Float, time: Long) {
-        val dt = time - r.at
-        if (dt <= 0) return
-        r.at = time
-        val speed = moved * zoom / dp(1f) / dt // dp per ms on screen, whatever the zoom
-        r.speed += (speed - r.speed) * ERASER_SPEED_SMOOTHING
-        val push = ((r.speed - ERASER_SLOW) / (ERASER_FAST - ERASER_SLOW)).coerceIn(0f, 1f)
-        val target = min(r.base * (1f + (ERASER_GROWTH - 1f) * push), max(r.base, dp(ERASER_MAX_DP) / zoom))
-        r.radius += (target - r.radius) * (if (target > r.radius) ERASER_GROW_RATE else ERASER_SHRINK_RATE)
+        r.growth.move(moved * zoom, time, EraserGrowth.unit(min(width, height), dp(1f)))
+        r.radius = min(r.base * r.growth.factor, max(r.base, dp(ERASER_MAX_DP) / zoom))
     }
 
     private fun eraseTo(r: Eraser, x: Float, y: Float, time: Long) {
@@ -3289,14 +3280,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         const val IR_DIGITIZER = "IRtouch"
         const val IR_PEN_MAX = 2.2f
 
-        // The eraser's speed in dp per ms: a careful rub stays under SLOW, a sweep of the arm passes FAST.
-        const val ERASER_SLOW = 0.35f
-        const val ERASER_FAST = 1.3f
-        const val ERASER_GROWTH = 3f
         const val ERASER_MAX_DP = 220f
-        const val ERASER_SPEED_SMOOTHING = 0.3f
-        const val ERASER_GROW_RATE = 0.35f
-        const val ERASER_SHRINK_RATE = 0.06f
         const val IR_PALM_MIN = 15f
         const val FADE_MS = 220L
 
