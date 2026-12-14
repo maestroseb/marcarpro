@@ -81,8 +81,9 @@ internal class TextStyles {
             flag = pending
             colour = 0
         } else {
-            // The style the new letters take: the letter before the edit, else the first one that stays.
-            val from = if (s > 0) s - 1 else end
+            // Letters that replace others (an IME recomposing, an autocorrect) take the style of the
+            // first one replaced; a plain insertion, the letter before it, else the first one that stays.
+            val from = if (end > s) s else if (s > 0) s - 1 else end
             flag = flags[from]
             colour = colors[from]
         }
@@ -116,6 +117,16 @@ internal class TextStyles {
     }
 
     fun clearColors() = colors.fill(0, 0, size)
+}
+
+/** The runs with no letter's own ink, equal neighbours joined (none when all are plain). */
+internal fun List<TextRun>.withoutColor(): List<TextRun> {
+    val out = ArrayList<TextRun>()
+    for (r in this) {
+        val last = out.lastOrNull()
+        if (last != null && last.flags == r.flags) out[out.lastIndex] = TextRun(last.n + r.n, r.flags, 0) else out += TextRun(r.n, r.flags, 0)
+    }
+    return if (out.all { it.flags == 0 }) emptyList() else out
 }
 
 /**

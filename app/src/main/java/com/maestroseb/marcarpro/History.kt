@@ -27,7 +27,7 @@ internal class History(
     }
 
     /** Selection recoloured; [before] holds each stroke's previous colour. */
-    class Recolored(val strokes: List<Stroke>, val before: IntArray) : Change
+    class Recolored(val strokes: List<Stroke>, val before: IntArray, val runsBefore: List<List<TextRun>> = emptyList()) : Change
 
     /** Several changes undone as one (a throw and everything it knocked away). */
     class Several(val changes: List<Change>) : Change
@@ -57,7 +57,14 @@ internal class History(
                 if (op.insert) strokes.remove(op.stroke) else strokes.add(op.index.coerceAtMost(strokes.size), op.stroke)
             }
             is Transformed -> change.strokes.forEach { it.transform(change.inverse, 1f / change.scale) }
-            is Recolored -> change.strokes.forEachIndexed { i, s -> s.color = change.before[i] }
+            is Recolored -> change.strokes.forEachIndexed { i, s ->
+                s.color = change.before[i]
+                // A text's letters had inks of their own too.
+                if (change.runsBefore.isNotEmpty() && s.runs != change.runsBefore[i]) {
+                    s.runs = change.runsBefore[i]
+                    s.body = null
+                }
+            }
             is Several -> change.changes.asReversed().forEach(::revert)
         }
     }

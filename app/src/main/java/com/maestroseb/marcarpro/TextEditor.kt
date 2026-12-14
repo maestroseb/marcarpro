@@ -463,7 +463,8 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
             onWidth = { rawX ->
                 // The handle follows the finger: the box's right side is where it is.
                 boxW = max(rawX - boxLeft - 2 * pad, this@TextEditor.size * 2f)
-                refreshSpot()
+                // (arrange() moves the spot's window as its last step.)
+                refreshSpot(attach = false)
                 arrange()
             }
             onDrag = { dx, dy ->
@@ -474,13 +475,14 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
                     this@TextEditor.y = looseY
                     onRow()
                 }
-                refreshSpot()
+                refreshSpot(attach = false)
                 arrange()
             }
         }
         layOutField()
         refreshSpot(attach = false)
         arrange(attach = false)
+        styleKeys()
         wm.addView(window, rootParams)
         wm.addView(spot, spotParams)
         window.postDelayed(watch, FIRST_WATCH_MS)

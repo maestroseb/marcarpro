@@ -53,11 +53,21 @@ class TextRunsTest {
     }
 
     @Test
-    fun `a replaced selection takes the style before it`() {
+    fun `replacing letters takes the style of the first replaced`() {
         val s = TextStyles()
         s.load(listOf(TextRun(1, b, 0), TextRun(3, 0, 0), TextRun(1, i, 0)), 5)
         s.edit(1, 3, 2, 0) // three plain letters replaced by two
-        assertEquals(listOf(TextRun(3, b, 0), TextRun(1, i, 0)), s.runs())
+        assertEquals(listOf(TextRun(1, b, 0), TextRun(2, 0, 0), TextRun(1, i, 0)), s.runs())
+        s.load(listOf(TextRun(2, b, 0), TextRun(2, 0, 0)), 4)
+        s.edit(1, 2, 1, 0) // a bold and a plain one replaced by one: bold
+        assertEquals(listOf(TextRun(2, b, 0), TextRun(1, 0, 0)), s.runs())
+    }
+
+    @Test
+    fun `withoutColor clears the inks and joins neighbours`() {
+        val red = 0xFFFF0000.toInt()
+        assertEquals(listOf(TextRun(3, b, 0)), listOf(TextRun(1, b, 0), TextRun(2, b, red)).withoutColor())
+        assertTrue(listOf(TextRun(1, 0, 0), TextRun(2, 0, red)).withoutColor().isEmpty())
     }
 
     @Test

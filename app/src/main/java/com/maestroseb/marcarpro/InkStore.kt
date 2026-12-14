@@ -48,10 +48,12 @@ internal object InkStore {
             var size = if (first) 8 else 0
             var j = i
             var picture: ByteArray? = null
+            // The texts' bytes, made once (for the size, and kept for the writing).
+            val texts = java.util.IdentityHashMap<Stroke, ByteArray>()
             while (j < strokes.size) {
                 val s = strokes[j++]
                 size += STROKE_HEADER + 12 * s.points.size
-                if (s.tool == InkTool.TEXT) size += 4 + textData(s).size
+                if (s.tool == InkTool.TEXT) size += 4 + textData(s).also { texts[s] = it }.size
                 if (s.tool == InkTool.IMAGE) {
                     picture = pictureData(s)
                     size += 4
@@ -87,7 +89,7 @@ internal object InkStore {
                 }
                 if (s.tool == InkTool.IMAGE) out.putInt(picture!!.size)
                 if (s.tool == InkTool.TEXT) {
-                    val words = textData(s)
+                    val words = texts.getValue(s)
                     out.putInt(words.size)
                     out.put(words)
                 }
@@ -101,7 +103,8 @@ internal object InkStore {
 
     // The words, and after a NUL what only newer versions know: its runs, its width, its breaks (see TextExtras).
     private fun textData(s: Stroke): ByteArray {
-        val words = s.text.orEmpty().toByteArray(Charsets.UTF_8)
+        // (No NUL in the words: a pasted one would cut them short and corrupt what follows.)
+        val words = s.text.orEmpty().replace("\u0000", "").toByteArray(Charsets.UTF_8)
         return if (TextExtras.needed(s.hard, s.wrap, s.runs)) TextExtras(s.hard, s.wrap, s.runs).encode(words) else words
     }
 

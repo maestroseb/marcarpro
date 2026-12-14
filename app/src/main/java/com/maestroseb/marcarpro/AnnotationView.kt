@@ -195,9 +195,9 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             redrawLayer()
         }
 
-    /** How [color] shows on this board: black ink turns white on a dark paper (it stays black). */
     private val shownRef: (Int) -> Int = ::shown
 
+    /** How [color] shows on this board: black ink turns white on a dark paper (it stays black). */
     private fun shown(color: Int): Int =
         if (board.paper && paperColor.dark && ColorUtils.calculateLuminance(color) < DARK_INK) {
             Color.argb(Color.alpha(color), 255, 255, 255)
@@ -2845,6 +2845,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     private var wrapDx = 0f
     private var wrapMoved = false
     private var wrapWords: String? = null
+    private var wrapLastW = -1f
     private var wrapSize = 0f
     private var wrapPeriod = 0f
     private val wrapRect0 = RectF()
@@ -2861,6 +2862,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         wrapFromX = x
         wrapDx = 0f
         wrapMoved = false
+        wrapLastW = -1f
         // An older text's added line breaks go once, here (not at every move).
         wrapWords = unbaked(base)
         wrapSize = base.size
@@ -2891,10 +2893,14 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         val w0 = (p[1].x - p[0].x) * k
         val newW = max(w0 + if (wrapSide == 1) wrapDx else -wrapDx, wrapSize * 2f)
         // The left side moves the box's left edge, the right side its right one.
-        val x0 = if (wrapSide == 0) p[0].x + (p[1].x - p[0].x) - newW else p[0].x
-        val words = wrapWords ?: base.text.orEmpty()
-        val body = TextBody(context, words, wrapSize, wrapPeriod, newW, base.textFont, base.runs)
-        work.relayText(body, newW, x0, p[0].y, unitX, unitY, words, wrapSize, wrapPeriod)
+        val x0 = if (wrapSide == 0) p[0].x + w0 - newW else p[0].x
+        // The layout is made again only when the width moved a pixel or more on screen.
+        if (abs(newW - wrapLastW) * zoom >= 1f) {
+            wrapLastW = newW
+            val words = wrapWords ?: base.text.orEmpty()
+            val body = TextBody(context, words, wrapSize, wrapPeriod, newW, base.textFont, base.runs)
+            work.relayText(body, newW, x0, p[0].y, unitX, unitY, words, wrapSize, wrapPeriod)
+        }
         // The box's side follows the finger smoothly while the words jump a whole word at a time.
         val m = dp(10f) / zoom
         selectionRect.set(work.bounds)
@@ -2924,6 +2930,16 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             select(listOf(base))
             return
         }
+        // On the ruling its first line goes onto the nearest row too, as after a move.
+        val r = if (work.period > 0f) ruling() else null
+        val body = work.body
+        if (r != null && body != null) {
+            val top = floatArrayOf(work.points[0].x, work.points[0].y)
+            camera.mapPoints(top)
+            val baseline = top[1] + body.firstBaseline * zoom
+            val dy = (r.lineNear(baseline) - baseline) / zoom
+            if (abs(dy) > 0.01f) work.translate(0f, dy)
+        }
         history.record(History.Edited(listOf(History.Op(false, index, base), History.Op(true, index, work))))
         invalidateLayer(work.bounds)
         select(listOf(work))
@@ -2947,8 +2963,15 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         liveMatrix.mapPoints(at)
         val size = r.letterSize(s.textFont) / z
         val period = r.period / z
-        val wrap = if (s.wrap > 0f) s.wrap * size / s.size else 0f
-        val words = unbaked(s) ?: s.text.orEmpty()
+        val unbaked = unbaked(s)
+        val words = unbaked ?: s.text.orEmpty()
+        // An older text had its lines cut by breaks and no width: they became spaces, so its box
+        // width (as it was) is the width they wrap at, or they would run into one long line.
+        val wrap = when {
+            s.wrap > 0f -> s.wrap * size / s.size
+            unbaked != null -> (s.points[1].x - s.points[0].x) * size / s.size
+            else -> 0f
+        }
         val body = TextBody(context, words, size, period, wrap, s.textFont, s.runs)
         // Where its first line's baseline is on screen now, and the row line nearest to it.
         camera.mapPoints(at)
@@ -2956,11 +2979,21 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         val dy = (r.lineNear(baseline) - baseline) / z
         camera.invert(inverse)
         inverse.mapPoints(at)
-        val next = textStroke(words, s.color, size, at[0], at[1] + dy, unitX, unitY, period, s.font, s.runs, wrap)
-        next.group = s.group
         invalidateLayer(s.bounds)
         lifted.clear()
+        // Where it was, as it was: nothing to change (no new stroke, no undo step).
+        val p = s.points
+        if (unbaked == null && upright(s) && abs(size - s.size) < 0.01f && abs(period - s.period) < 0.01f &&
+            abs(at[0] - p[0].x) < 0.01f && abs(at[1] + dy - p[0].y) < 0.01f
+        ) {
+            liveMatrix.reset()
+            invalidateLayer(s.bounds)
+            select(listOf(s))
+            return
+        }
         liveMatrix.reset()
+        val next = textStroke(words, s.color, size, at[0], at[1] + dy, unitX, unitY, period, s.font, s.runs, wrap)
+        next.group = s.group
         strokes[index] = next
         history.record(History.Edited(listOf(History.Op(false, index, s), History.Op(true, index, next))))
         invalidateLayer(next.bounds)
@@ -3245,11 +3278,17 @@ class AnnotationView(context: Context) : ViewGroup(context) {
                 val ink = items.filter { it.tool != InkTool.IMAGE }
                 if (ink.isEmpty()) return
                 val before = IntArray(ink.size) { ink[it].color }
+                val runsBefore = ink.map { it.runs }
                 for (s in ink) {
                     s.color = colour
+                    // A text takes it whole: the letters with an ink of their own too.
+                    if (s.tool == InkTool.TEXT && s.runs.any { it.color != 0 }) {
+                        s.runs = s.runs.withoutColor()
+                        s.body = null
+                    }
                     invalidateLayer(s.bounds)
                 }
-                history.record(History.Recolored(ink, before))
+                history.record(History.Recolored(ink, before, runsBefore))
             }
             DELETE_ROW -> removeStrokes { it in selection }
         }
@@ -3340,8 +3379,9 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         invalidateLayer(s.bounds)
         val index = strokes.indexOf(s)
         val before = textOnScreen(s)
-        val sameWrap = abs(wrap - s.wrap * zoom) < 0.5f
-        val same = text == s.text && color == s.color && size == before[2] && x == before[0] && y == before[1] &&
+        // (An older text on the ruling has no width, and the editor always reports one there.)
+        val sameWrap = abs(wrap - s.wrap * zoom) < 0.5f || (s.wrap == 0f && period > 0f)
+        val same = text == (unbaked(s) ?: s.text) && color == s.color && size == before[2] && x == before[0] && y == before[1] &&
             TextFonts.resolve(font, period) == s.textFont && runs == s.runs && sameWrap
         if (text == null || index < 0 || same) return
         if (text.isEmpty()) {
@@ -3388,7 +3428,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
      * and it shows: where its rows are, so a typed text can sit on them. Null otherwise.
      */
     fun ruling(): Ruling? {
-        if (!board.paper) return null
+        if (!hasRuling()) return null
         val (rows, body) = when (paperStyle) {
             Paper.DOUBLE -> DOUBLE_PERIOD to DOUBLE_LINES
             Paper.MONTESSORI -> MONTESSORI_PERIOD to floatArrayOf(MONTESSORI_LINES[2], MONTESSORI_LINES[3])
@@ -3396,7 +3436,6 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             else -> return null
         }
         val step = dp(GRID_DP) * camera.mapRadius(1f)
-        if (step < dp(MIN_GRID_DP)) return null
         camera.mapPoints(origin, ZERO)
         return Ruling(origin[1], rows * step, body[0] * step, body[1] * step)
     }
