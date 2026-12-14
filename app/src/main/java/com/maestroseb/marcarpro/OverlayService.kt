@@ -1177,12 +1177,15 @@ class OverlayService : Service() {
         // A text on the ruling keeps to it while the board still has those rows.
         val rows = ink.ruling()?.takeIf { period > 0f && abs(it.period - period) < 1f }
         val index = if (period > 0f) -1 else TextEditor.SIZES_DP.indexOfFirst { dp(it) == size }
-        startTyping(x, y, s.text.orEmpty(), s.color, size, index, period, rows?.let { it::lineNear }, s.textFont, rows?.let { it::letterSize })
+        // An older text on the ruling had its wrapped lines cut by line breaks: they go, so it wraps again.
+        val words = ink.unbaked(s) ?: s.text.orEmpty()
+        startTyping(x, y, words, s.color, size, index, period, rows?.let { it::lineNear }, s.textFont, rows?.let { it::letterSize }, s.runs, ink.textWrapOnScreen(s))
     }
 
     private fun startTyping(
         x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f,
         snap: ((Float) -> Float)? = null, font: Int = -1, letterSize: ((Int) -> Float)? = null,
+        runs: List<TextRun> = emptyList(), wrap: Float = 0f,
     ) {
         lastActivity = SystemClock.uptimeMillis()
         hidePalette()
@@ -1191,7 +1194,7 @@ class OverlayService : Service() {
         canvas?.typing = true
         // Over the PC the panel gives the front USB keyboard to Windows; while typing, to us.
         panel?.frontUsbToAndroid()
-        textEditor().open(x, y, text, color, size, sizeIndex, period, snap, font, letterSize)
+        textEditor().open(x, y, text, color, size, sizeIndex, period, snap, font, letterSize, runs, wrap)
     }
 
     private fun onTextDone(d: TextEditor.Draft?) {
@@ -1204,8 +1207,8 @@ class OverlayService : Service() {
         val s = textInHand
         textInHand = null
         when {
-            s != null -> ink.endTextEdit(s, d?.text, d?.color ?: s.color, d?.size ?: 0f, d?.x ?: 0f, d?.y ?: 0f, d?.period ?: 0f, d?.font ?: -1)
-            d != null && d.text.isNotEmpty() -> ink.addText(d.text, d.color, d.size, d.x, d.y, d.period, d.font)
+            s != null -> ink.endTextEdit(s, d?.text, d?.color ?: s.color, d?.size ?: 0f, d?.x ?: 0f, d?.y ?: 0f, d?.period ?: 0f, d?.font ?: -1, d?.runs ?: emptyList(), d?.wrap ?: 0f)
+            d != null && d.text.isNotEmpty() -> ink.addText(d.text, d.color, d.size, d.x, d.y, d.period, d.font, d.runs, d.wrap)
         }
     }
 

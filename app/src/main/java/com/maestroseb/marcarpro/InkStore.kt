@@ -99,7 +99,11 @@ internal object InkStore {
         }
     }
 
-    private fun textData(s: Stroke): ByteArray = s.text.orEmpty().toByteArray(Charsets.UTF_8)
+    // The words, and after a NUL what only newer versions know: its runs, its width, its breaks (see TextExtras).
+    private fun textData(s: Stroke): ByteArray {
+        val words = s.text.orEmpty().toByteArray(Charsets.UTF_8)
+        return if (TextExtras.needed(s.hard, s.wrap, s.runs)) TextExtras(s.hard, s.wrap, s.runs).encode(words) else words
+    }
 
     /** A picture's PNG: made when it was cut out, or now if that hasn't finished yet. */
     private fun pictureData(s: Stroke): ByteArray = s.imageData ?: png(s.image!!).also { s.imageData = it }
@@ -137,9 +141,9 @@ internal object InkStore {
                 } else if (tool == InkTool.TEXT) {
                     val len = input.readInt()
                     if (len !in 0..MAX_TEXT) throw IOException("corrupt")
-                    val words = ByteArray(len).also { input.readFully(it) }
+                    val (words, extras) = TextExtras.decode(ByteArray(len).also { input.readFully(it) })
                     val font = if (uniformByte >= 2) uniformByte - 2 else -1
-                    Stroke.savedText(String(words, Charsets.UTF_8), color, size, if (realPressure && speed > 0f) speed else 0f, font)
+                    Stroke.savedText(String(words, Charsets.UTF_8), color, size, if (realPressure && speed > 0f) speed else 0f, font, extras)
                 } else {
                     Stroke(tool, color, size, speed)
                 }

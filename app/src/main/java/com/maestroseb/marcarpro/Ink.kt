@@ -87,6 +87,23 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
     /** The letter it shows in. */
     val textFont get() = TextFonts.resolve(font, period)
 
+    /** A text's letters in bold, italic or their own colour (none: all plain). */
+    internal var runs: List<TextRun> = emptyList()
+
+    /**
+     * How wide a text's lines go, in board units (0: they don't wrap). Scaled with the text, so it
+     * wraps in the same places at any size.
+     */
+    var wrap = 0f
+        internal set
+
+    /**
+     * All its line breaks are the teacher's (saved by 2.2 or later: none added where lines wrapped).
+     * An older text on the ruling may have breaks that were only wraps (see [Unbake]).
+     */
+    var hard = false
+        internal set
+
     /** Whether this is a block with four corners, not a line of ink. */
     private val isBlock get() = tool == InkTool.IMAGE || tool == InkTool.TEXT
 
@@ -159,6 +176,9 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
         it.text = text
         it.period = period
         it.font = font
+        it.runs = runs
+        it.wrap = wrap
+        it.hard = hard
         it.group = group
         it.startTime = startTime
         it.endTime = endTime
@@ -200,6 +220,26 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
         }
         size *= scale
         period *= scale
+        wrap *= scale
+        rebuild()
+    }
+
+    /**
+     * A text laid out again ([body], made at its current size) at [wrap], its top left corner at
+     * ([x], [y]) along the sides [u] and [v]: the selection's side handles. [words] and [runs] are
+     * kept unless given.
+     */
+    internal fun relayText(body: TextBody, wrap: Float, x: Float, y: Float, u: PointF, v: PointF, words: String? = null) {
+        if (words != null) text = words
+        this.wrap = wrap
+        hard = true
+        this.body = body
+        val w = body.width
+        val h = body.height
+        points[0].x = x; points[0].y = y
+        points[1].x = x + u.x * w; points[1].y = y + u.y * w
+        points[2].x = x + u.x * w + v.x * h; points[2].y = y + u.y * w + v.y * h
+        points[3].x = x + v.x * h; points[3].y = y + v.y * h
         rebuild()
     }
 
@@ -259,11 +299,17 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
             }
 
         /** A text with its corners at ([x], [y]), ([x] + [u] · [w], …): [u] and [v] are the unit sides. */
-        fun text(text: String, color: Int, size: Float, x: Float, y: Float, w: Float, h: Float, u: PointF, v: PointF, period: Float = 0f, font: Int = -1): Stroke =
+        fun text(
+            text: String, color: Int, size: Float, x: Float, y: Float, w: Float, h: Float, u: PointF, v: PointF, period: Float = 0f, font: Int = -1,
+            runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+        ): Stroke =
             Stroke(InkTool.TEXT, color, size, 1f).apply {
                 this.text = text
                 this.period = period
                 this.font = font
+                this.runs = runs
+                this.wrap = wrap
+                hard = true
                 points.add(InkPoint(x, y, 1f))
                 points.add(InkPoint(x + u.x * w, y + u.y * w, 1f))
                 points.add(InkPoint(x + u.x * w + v.x * h, y + u.y * w + v.y * h, 1f))
@@ -272,10 +318,15 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
             }
 
         /** Rebuilds a saved text (its corners are added by the reader). */
-        internal fun savedText(text: String, color: Int, size: Float, period: Float = 0f, font: Int = -1) = Stroke(InkTool.TEXT, color, size, 1f).apply {
+        internal fun savedText(text: String, color: Int, size: Float, period: Float = 0f, font: Int = -1, extras: TextExtras? = null) = Stroke(InkTool.TEXT, color, size, 1f).apply {
             this.text = text
             this.period = period
             this.font = font
+            if (extras != null) {
+                runs = extras.runs
+                wrap = extras.wrap
+                hard = extras.hard
+            }
         }
 
         /** Rebuilds a saved picture (its corners are added by the reader). */

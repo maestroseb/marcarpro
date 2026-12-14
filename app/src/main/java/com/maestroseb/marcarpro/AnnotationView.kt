@@ -196,6 +196,8 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         }
 
     /** How [color] shows on this board: black ink turns white on a dark paper (it stays black). */
+    private val shownRef: (Int) -> Int = ::shown
+
     private fun shown(color: Int): Int =
         if (board.paper && paperColor.dark && ColorUtils.calculateLuminance(color) < DARK_INK) {
             Color.argb(Color.alpha(color), 255, 255, 255)
@@ -1026,9 +1028,11 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     private fun drawText(canvas: Canvas, s: Stroke, opacity: Float) {
         val text = s.text ?: return
         if (s.points.size != 4) return
-        val body = s.body ?: TextBody(context, text, s.size, s.period, font = s.textFont).also { s.body = it }
+        val body = s.body ?: TextBody(context, text, s.size, s.period, s.wrap, s.textFont, s.runs).also { s.body = it }
         mapBlock(s, body.layout.width.toFloat(), body.layout.height.toFloat())
         body.paint.color = shown(s.color)
+        // Letters with an ink of their own show as the paper says too (black turns white on a dark one).
+        if (body.hasColors) body.showColors(shownRef)
         body.paint.alpha = (255 * opacity).toInt()
         canvas.withMatrix(pictureMatrix) { body.layout.draw(this) }
     }
@@ -3062,9 +3066,12 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     fun inkShown(color: Int) = shown(color)
 
     /** A new text, its top left corner at ([x], [y]) on screen and its letters [size] px tall there. */
-    fun addText(text: String, color: Int, size: Float, x: Float, y: Float, period: Float = 0f, font: Int = -1) {
+    fun addText(
+        text: String, color: Int, size: Float, x: Float, y: Float, period: Float = 0f, font: Int = -1,
+        runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+    ) {
         val at = toBoard(x, y)
-        val s = textStroke(text, color, size / zoom, at[0], at[1], PointF(1f, 0f), PointF(0f, 1f), period / zoom, font)
+        val s = textStroke(text, color, size / zoom, at[0], at[1], PointF(1f, 0f), PointF(0f, 1f), period / zoom, font, runs, wrap / zoom)
         s.group = board.nextGroup++
         clearSelection()
         showInk()
@@ -3089,12 +3096,17 @@ class AnnotationView(context: Context) : ViewGroup(context) {
      * The correction of [s] is over: with [text] empty it goes, with null (or nothing changed) it
      * stays as it was. The new one keeps its turn: it starts from ([x], [y]) along the same sides.
      */
-    fun endTextEdit(s: Stroke, text: String?, color: Int, size: Float, x: Float, y: Float, period: Float = 0f, font: Int = -1) {
+    fun endTextEdit(
+        s: Stroke, text: String?, color: Int, size: Float, x: Float, y: Float, period: Float = 0f, font: Int = -1,
+        runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+    ) {
         airborne.remove(s)
         invalidateLayer(s.bounds)
         val index = strokes.indexOf(s)
         val before = textOnScreen(s)
-        val same = text == s.text && color == s.color && size == before[2] && x == before[0] && y == before[1] && TextFonts.resolve(font, period) == s.textFont
+        val sameWrap = abs(wrap - s.wrap * zoom) < 0.5f
+        val same = text == s.text && color == s.color && size == before[2] && x == before[0] && y == before[1] &&
+            TextFonts.resolve(font, period) == s.textFont && runs == s.runs && sameWrap && s.hard
         if (text == null || index < 0 || same) return
         if (text.isEmpty()) {
             removeStrokes { it === s }
@@ -3106,16 +3118,33 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         val u = PointF((p[1].x - p[0].x) / w, (p[1].y - p[0].y) / w)
         val v = PointF((p[3].x - p[0].x) / h, (p[3].y - p[0].y) / h)
         val at = toBoard(x, y)
-        val next = textStroke(text, color, size / zoom, at[0], at[1], u, v, period / zoom, font)
+        val next = textStroke(text, color, size / zoom, at[0], at[1], u, v, period / zoom, font, runs, wrap / zoom)
         next.group = s.group
         strokes[index] = next
         history.record(History.Edited(listOf(History.Op(false, index, s), History.Op(true, index, next))))
         invalidateLayer(next.bounds)
     }
 
-    private fun textStroke(text: String, color: Int, size: Float, x: Float, y: Float, u: PointF, v: PointF, period: Float = 0f, font: Int = -1): Stroke {
-        val body = TextBody(context, text, size, period, font = font)
-        return Stroke.text(text, color, size, x, y, body.width, body.height, u, v, period, font).also { it.body = body }
+    private fun textStroke(
+        text: String, color: Int, size: Float, x: Float, y: Float, u: PointF, v: PointF, period: Float = 0f, font: Int = -1,
+        runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+    ): Stroke {
+        val body = TextBody(context, text, size, period, wrap, font, runs)
+        return Stroke.text(text, color, size, x, y, body.width, body.height, u, v, period, font, runs, wrap).also { it.body = body }
+    }
+
+    /** How wide [s]'s lines go on screen (0: they don't wrap). */
+    fun textWrapOnScreen(s: Stroke) = s.wrap * zoom
+
+    /**
+     * [s]'s words with the line breaks an older version added where its lines wrapped taken out, so it
+     * can wrap at another width (see [Unbake]); null when there is nothing to take out.
+     */
+    fun unbaked(s: Stroke): String? {
+        if (s.hard || s.period <= 0f) return null
+        val text = s.text ?: return null
+        val paint = (s.body ?: TextBody(context, text, s.size, s.period, s.wrap, s.textFont, s.runs).also { s.body = it }).paint
+        return Unbake.run(text, { a, e -> paint.measureText(text, a, e) }, { paint.measureText(it) })
     }
 
     /**

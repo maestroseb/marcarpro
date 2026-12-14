@@ -9,15 +9,21 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextWatcher
+import android.text.style.CharacterStyle
+import android.text.style.StyleSpan
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.InputDevice
@@ -43,40 +49,68 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * A typed text laid out at letter size [size]: one line per line typed. With a [period] it is a text
- * on the school ruling: in the school letter, its lines exactly [period] apart (one writing row to
- * the next) and, with a [wrap] width, a word that doesn't fit goes whole to the next row.
+ * A typed text laid out at letter size [size]: one line per line typed, or wrapped at a [wrap] width
+ * (0: no wrapping; a word that doesn't fit goes whole to the next line). With a [period] it is a
+ * text on the school ruling: in the school letter, its lines exactly [period] apart (one writing
+ * row to the next). Some letters may be bold, italic or in their own colour ([runs]).
  *
  * [layout] may be made at a slightly bigger [scale] than the text shows, so that the rows' distance
  * is a whole number of pixels: a layout places its lines at whole pixels, and rounding each row
  * would drift off the ruling line by line. [width] and [height] are the text's real size.
  */
-internal class TextBody(context: Context, text: String, size: Float, val period: Float = 0f, wrap: Float = 0f, font: Int = -1) {
+internal class TextBody(
+    context: Context, text: String, size: Float, val period: Float = 0f, wrap: Float = 0f, font: Int = -1,
+    runs: List<TextRun> = emptyList(),
+) {
     val school = period > 0f
+    private val wraps = wrap > 0f
     val scale = if (school) ceil(period) / period else 1f
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         typeface = Fonts.text(context, TextFonts.resolve(font, period))
         textSize = size * scale
     }
+
+    /** The letters with an ink of their own: [showColors] says how each shows on the paper. */
+    private val colors = ArrayList<InkColor>(0)
+
+    private val styled: CharSequence = if (runs.isEmpty()) text else SpannableString(text).also { sp ->
+        var at = 0
+        for (r in runs) {
+            // (A damaged file's runs may say more letters than there are.)
+            val end = min(text.length, at + max(0, r.n))
+            if (end > at) {
+                if (r.flags and TextRun.BOLD != 0) sp.setSpan(StyleSpan(Typeface.BOLD), at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (r.flags and TextRun.ITALIC != 0) sp.setSpan(StyleSpan(Typeface.ITALIC), at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (r.color != 0) InkColor(r.color).also {
+                    colors += it
+                    sp.setSpan(it, at, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+            at = end
+        }
+    }
+
     val layout: StaticLayout = run {
-        val wanted = if (school && wrap > 0f) (wrap * scale).toInt().coerceAtLeast(1) else ceil(StaticLayout.getDesiredWidth(text, paint)).toInt() + 2
-        val first = build(text, wanted)
+        val wanted = if (wrap > 0f) (wrap * scale).toInt().coerceAtLeast(1) else ceil(StaticLayout.getDesiredWidth(styled, paint)).toInt() + 2
+        val first = build(wanted)
         // Wrapped: only as wide as its longest line.
-        if (school && wrap > 0f) build(text, min(wanted, ceil((0 until first.lineCount).maxOfOrNull { first.getLineWidth(it) } ?: 0f).toInt() + 2)) else first
+        if (wrap > 0f) build(min(wanted, ceil((0 until first.lineCount).maxOfOrNull { first.getLineWidth(it) } ?: 0f).toInt() + 2)) else first
     }
 
     // Layout.BREAK_STRATEGY_SIMPLE is the same 0 as LineBreaker's, which needs API 29 (min is 26).
     @android.annotation.SuppressLint("WrongConstant")
-    private fun build(text: String, width: Int): StaticLayout {
-        val b = StaticLayout.Builder.obtain(text, 0, text.length, paint, max(1, width))
+    private fun build(width: Int): StaticLayout {
+        val b = StaticLayout.Builder.obtain(styled, 0, styled.length, paint, max(1, width))
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setIncludePad(false)
         if (school) {
             val fm = paint.fontMetricsInt
             b.setLineSpacing(ceil(period) - (fm.descent - fm.ascent), 1f)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) b.setUseLineSpacingFromFallbacks(false)
+        }
+        if (school || wraps) {
             b.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
             b.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) b.setUseLineSpacingFromFallbacks(false)
         }
         return b.build()
     }
@@ -87,9 +121,21 @@ internal class TextBody(context: Context, text: String, size: Float, val period:
     /** Where the first line sits, below the text's top. */
     val firstBaseline get() = layout.getLineBaseline(0) / scale
 
-    /** The text as laid out: each wrapped line ended by a line break, so it keeps its rows when saved. */
-    fun lines(): String = (0 until layout.lineCount).joinToString("\n") {
-        layout.text.subSequence(layout.getLineStart(it), layout.getLineEnd(it)).toString().trimEnd('\n', ' ')
+    /** How the letters with their own ink show on this paper (black turns white on a dark one). */
+    fun showColors(shown: (Int) -> Int) {
+        for (c in colors) c.shown = shown(c.raw)
+    }
+
+    /** Whether any letter has an ink of its own. */
+    val hasColors get() = colors.isNotEmpty()
+
+    /** A letter's own ink: it shows as the paper says ([shown]) and keeps the text's transparency. */
+    private class InkColor(val raw: Int) : CharacterStyle() {
+        var shown = raw
+
+        override fun updateDrawState(tp: TextPaint) {
+            tp.color = ColorUtils.setAlphaComponent(shown, tp.alpha)
+        }
     }
 }
 
@@ -119,7 +165,11 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private val prefs = Prefs(context)
 
     /** What was typed: [text] goes with its top left corner at ([x], [y]) on screen. */
-    class Draft(val text: String, val color: Int, val size: Float, val sizeIndex: Int, val x: Float, val y: Float, val period: Float = 0f, val font: Int = -1)
+    class Draft(
+        val text: String, val color: Int, val size: Float, val sizeIndex: Int, val x: Float, val y: Float, val period: Float = 0f, val font: Int = -1,
+        /** Letters in bold, italic or their own ink (none: all plain), and how wide the lines go on screen (0: no wrapping). */
+        val runs: List<TextRun> = emptyList(), val wrap: Float = 0f,
+    )
 
     /** Null when cancelled. */
     var onDone: ((Draft?) -> Unit)? = null
@@ -179,6 +229,23 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private var inPlace = false
     private var keyboard = 0
 
+    // Each letter's own style (bold, italic, ink), kept in step with the field's text; and the style
+    // bold or italic pressed before anything was typed gives the first letters.
+    private val styles = TextStyles()
+    private var pending = 0
+    private var runsNow: List<TextRun>? = null
+
+    // How wide the lines go (screen px), as the box's handle left it (0: not set: no wrapping, or on
+    // the ruling as far as the screen's right edge).
+    private var boxW = 0f
+
+    // The box's edges on screen (the spot's window has a margin around it for the handles).
+    private val halo get() = spot.halo.toInt()
+    private val boxLeft get() = spotParams.x + halo
+    private val boxTop get() = spotParams.y + halo
+    private val boxRight get() = spotParams.x + spotParams.width - halo
+    private val boxBottom get() = spotParams.y + spotParams.height - halo
+
     // A floating keyboard leaves no insets: its place is read from time to time while typing on the
     // card, as the teacher can drag it.
     private val floating = Rect()
@@ -218,8 +285,15 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
      * [period] it is a text on the school ruling, its first line on the row [snap] finds.
      */
     @SuppressLint("ClickableViewAccessibility")
-    fun open(x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f, snap: ((Float) -> Float)? = null, font: Int = -1, letterSize: ((Int) -> Float)? = null) {
+    fun open(
+        x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f, snap: ((Float) -> Float)? = null, font: Int = -1,
+        letterSize: ((Int) -> Float)? = null, runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+    ) {
         if (isOpen) return
+        styles.load(runs, text.length)
+        runsNow = null
+        pending = 0
+        boxW = wrap
         this.x = x
         this.y = y
         this.period = period
@@ -229,7 +303,8 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         this.letterSize = letterSize.takeIf { period > 0f }
         this.size = size
         this.sizeIndex = sizeIndex
-        onRow()
+        // A text being corrected stays where it is (it is on its row already, or the teacher put it elsewhere).
+        if (text.isEmpty()) onRow()
         looseY = this.y
         inPlace = hasPhysicalKeyboard() || System.currentTimeMillis() - prefs.realKeyAt < REAL_KEY_MEMORY_MS
         keyboard = 0
@@ -250,31 +325,57 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
             isVerticalScrollBarEnabled = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-            onCaret = { start, end -> if (::spot.isInitialized) spot.select(start, end) }
+            onCaret = { start, end ->
+                if (::spot.isInitialized) spot.select(start, end)
+                if (::bar.isInitialized) styleKeys()
+            }
             onRealKey = {
                 prefs.realKeyAt = System.currentTimeMillis()
                 if (!inPlace) switchWriting() else hideOnScreenKeyboard()
             }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-                override fun afterTextChanged(s: Editable?) = refreshSpot()
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                    styles.edit(a, b, c, pending)
+                    runsNow = null
+                }
+
+                override fun afterTextChanged(s: Editable?) {
+                    refreshSpot()
+                    styleKeys()
+                }
             })
             setOnKeyListener { _, code, e ->
                 if (e.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                 when {
                     code == KeyEvent.KEYCODE_ESCAPE -> finish(commit = false).let { true }
                     code == KeyEvent.KEYCODE_ENTER && e.isCtrlPressed -> finish(commit = true).let { true }
+                    code == KeyEvent.KEYCODE_B && e.isCtrlPressed -> toggleStyle(TextRun.BOLD).let { true }
+                    code == KeyEvent.KEYCODE_I && e.isCtrlPressed -> toggleStyle(TextRun.ITALIC).let { true }
                     else -> false
                 }
             }
         }
         bar = TextBar(context, this.color, sizeIndex, inPlace, this.font).apply {
             onFontKey = { showFonts(!fontRow.isShown) }
-            onColor = {
-                this@TextEditor.color = it
+            onColor = onColor@{ c ->
+                val from = min(field.selectionStart, field.selectionEnd)
+                val to = max(field.selectionStart, field.selectionEnd)
+                if (to > from) {
+                    // Only the selected letters take it; the text's own ink stays.
+                    styles.paint(from, to, c, this@TextEditor.color)
+                    runsNow = null
+                    refreshSpot()
+                    return@onColor false
+                }
+                // The whole text: its own ink, and no letter keeps another.
+                this@TextEditor.color = c
+                styles.clearColors()
+                runsNow = null
                 refreshSpot()
+                true
             }
+            onStyle = { toggleStyle(it) }
             onSize = onSize@{
                 // On the ruling the letter is as big as the rows.
                 if (this@TextEditor.period > 0f) return@onSize
@@ -354,9 +455,20 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
 
         spot = TextSpot(context).apply {
             onTap = { field.setSelection(it.coerceIn(0, field.length())) }
+            onSelect = { from, to -> field.setSelection(from.coerceIn(0, field.length()), to.coerceIn(0, field.length())) }
+            onWord = { at ->
+                val (a, b) = wordAt(field.text, at.coerceIn(0, field.length()))
+                field.setSelection(a, b)
+            }
+            onWidth = { rawX ->
+                // The handle follows the finger: the box's right side is where it is.
+                boxW = max(rawX - boxLeft - 2 * pad, this@TextEditor.size * 2f)
+                refreshSpot()
+                arrange()
+            }
             onDrag = { dx, dy ->
-                this@TextEditor.x = spotParams.x + pad + dx
-                this@TextEditor.y = spotParams.y + pad + dy
+                this@TextEditor.x = spotParams.x + halo + pad + dx
+                this@TextEditor.y = spotParams.y + halo + pad + dy
                 if (this@TextEditor.snap != null) {
                     looseY += dy
                     this@TextEditor.y = looseY
@@ -381,10 +493,9 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     /** Ends the typing, keeping what was typed or not. */
     fun finish(commit: Boolean) {
         val window = root ?: return
-        val typed = field.text.toString().trimEnd()
-        // On the ruling the rows it was wrapped into are kept as typed lines.
-        val words = if (period > 0f) TextBody(context, typed, size, period, wrapWidth(), font).lines().trimEnd() else typed
-        val draft = if (commit) Draft(words, color, size, sizeIndex, x, y, period, font) else null
+        // The words as typed: where its lines wrap is the width saved with them, not line breaks.
+        val words = field.text.toString().trimEnd()
+        val draft = if (commit) Draft(words, color, size, sizeIndex, x, y, period, font, styles.runs(words.length), wrap()) else null
         root = null
         imm.hideSoftInputFromWindow(field.windowToken, 0)
         card.animate().cancel()
@@ -414,8 +525,54 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         y = row(y + first) - first
     }
 
-    // On the ruling a line goes on as far as the screen's right edge.
-    private fun wrapWidth() = max(screen.x - x - dp(WRAP_MARGIN_DP), size * 2f)
+    // How wide the lines go: the box's handle, if used; else on the ruling as far as the screen's
+    // right edge, and elsewhere no wrapping (0).
+    private fun wrap(): Float = when {
+        boxW > 0f -> max(boxW, size * 2f)
+        period > 0f -> max(screen.x - x - dp(WRAP_MARGIN_DP), size * 2f)
+        else -> 0f
+    }
+
+    private fun runs() = runsNow ?: styles.runs(field.length()).also { runsNow = it }
+
+    /** Bold or italic on the selection (all of it if any letter lacks it, else off); with nothing selected, on the whole text. */
+    private fun toggleStyle(flag: Int) {
+        val from = min(field.selectionStart, field.selectionEnd)
+        val to = max(field.selectionStart, field.selectionEnd)
+        when {
+            to > from -> styles.toggle(from, to, flag)
+            // Nothing written yet: the letters to come take it.
+            field.length() == 0 -> pending = pending xor flag
+            else -> styles.toggle(0, field.length(), flag)
+        }
+        runsNow = null
+        refreshSpot()
+        styleKeys()
+    }
+
+    /** The bar's bold and italic keys are lit when every selected letter (or all the text) has the style. */
+    private fun styleKeys() {
+        val from = min(field.selectionStart, field.selectionEnd)
+        val to = max(field.selectionStart, field.selectionEnd)
+        val (a, b) = if (to > from) from to to else 0 to field.length()
+        if (b > a) {
+            bar.bold = styles.all(a, b, TextRun.BOLD)
+            bar.italic = styles.all(a, b, TextRun.ITALIC)
+        } else {
+            bar.bold = pending and TextRun.BOLD != 0
+            bar.italic = pending and TextRun.ITALIC != 0
+        }
+    }
+
+    /** The word around [at] (letters and digits), as a double tap selects it. */
+    private fun wordAt(text: CharSequence, at: Int): Pair<Int, Int> {
+        fun word(c: Char) = c.isLetterOrDigit() || c == '\'' || c == '·'
+        var a = at
+        while (a > 0 && word(text[a - 1])) a--
+        var b = at
+        while (b < text.length && word(text[b])) b++
+        return a to b
+    }
 
     private fun onSpot(rawX: Float, rawY: Float) =
         rawX >= spotParams.x && rawX < spotParams.x + spotParams.width &&
@@ -491,15 +648,23 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     /** Shows the words as they are now; the window fits them and stays clear of the card. */
     private fun refreshSpot(attach: Boolean = true) {
         if (!::spot.isInitialized || (attach && !isOpen)) return
-        spot.show(field.text.toString(), size, shownColor(color), period, if (period > 0f) wrapWidth() else 0f, font)
+        spot.show(field.text.toString(), size, shownColor(color), period, wrap(), font, runs(), boxW > 0f, shownColor)
         spot.select(field.selectionStart, field.selectionEnd)
         val pad = spot.pad.toInt()
-        spotParams.width = spot.boxWidth
-        spotParams.height = spot.boxHeight
+        spotParams.width = spot.viewWidth
+        spotParams.height = spot.viewHeight
         val margin = dpi(8f)
-        val top = coverTop()
-        spotParams.x = (x.toInt() - pad).coerceIn(margin, max(margin, screen.x - spotParams.width - margin))
-        spotParams.y = (y.toInt() - pad).coerceIn(margin, max(margin, top - spotParams.height - margin))
+        if (inPlace) {
+            // The box stays where the text is on the board, even partly off the screen: the board isn't
+            // moved, and the rows stay under the letters. (Only the bar keeps on the screen.) On the
+            // card it keeps clear of the keyboard.
+            spotParams.x = x.toInt() - pad - halo
+            spotParams.y = y.toInt() - pad - halo
+        } else {
+            val top = coverTop()
+            spotParams.x = (x.toInt() - pad).coerceIn(margin, max(margin, screen.x - spot.boxWidth - margin)) - halo
+            spotParams.y = (y.toInt() - pad).coerceIn(margin, max(margin, top - spot.boxHeight - margin)) - halo
+        }
         if (attach) wm.updateViewLayout(spot, spotParams)
         placed()
     }
@@ -525,22 +690,24 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         val edge = dpi(EDGE_DP)
         if (inPlace) {
             val h = dpi(TextBar.HEIGHT_DP)
-            val above = spotParams.y - edge - h
+            val above = boxTop - edge - h
             // Only as wide as its keys, starting where the words start.
             lp.width = min(cardWidth, dpi(TextBar.WIDTH_DP))
             lp.gravity = Gravity.TOP or Gravity.START
             lp.leftMargin = edge
-            lp.topMargin = if (above >= edge) above else spotParams.y + spotParams.height + edge
+            // The box may go off the screen; the bar never does.
+            val wanted = if (above >= edge) above else boxBottom + edge
+            lp.topMargin = wanted.coerceIn(edge, max(edge, screen.y - h - edge))
             lp.bottomMargin = 0
-            // The little point that ties the keys to the words they change.
+            // The little point that ties the keys to the words they change (only when they are together).
             val tp = tail.layoutParams as FrameLayout.LayoutParams
             val th = dpi(Tail.HEIGHT_DP)
             tail.down = above >= edge
             tp.leftMargin = edge + dpi(Tail.INSET_DP)
             tp.topMargin = if (tail.down) lp.topMargin + h + 1 - dpi(1f) else lp.topMargin - th + dpi(1f)
             tail.layoutParams = tp
-            tail.visibility = View.VISIBLE
-            rootParams.x = (spotParams.x - edge).coerceIn(0, max(0, screen.x - rootParams.width))
+            tail.visibility = if (lp.topMargin == wanted) View.VISIBLE else View.GONE
+            rootParams.x = (boxLeft - edge).coerceIn(0, max(0, screen.x - rootParams.width))
         } else {
             val keys = keyboardRect()
             val height = max(card.height, dpi(CARD_MIN_DP))
@@ -578,8 +745,8 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         if (!isOpen || !card.isLaidOut) return
         val left = rootParams.x + card.left.toFloat()
         val corner = dp(24f)
-        val spotX = spotParams.x + spot.pad
-        val spotY = spotParams.y + spotParams.height.toFloat()
+        val spotX = boxLeft + spot.pad
+        val spotY = boxBottom.toFloat()
         val cardX = spotX.coerceIn(left + corner, left + card.width - corner)
         onLeader?.invoke(if (inPlace) null else floatArrayOf(cardX, card.top.toFloat(), spotX, spotY))
 
@@ -646,16 +813,29 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
 
 /**
  * The words in their place while they are typed. Touchable on purpose: an untouchable overlay is
- * dimmed to 80 % (see [Floater.closeAfter]). A tap puts the caret there, a drag moves the words.
+ * dimmed to 80 % (see [Floater.closeAfter]). The view is the box and a [halo] around it, where the
+ * handles sit and a finger's width of the edge: a drag over the letters selects them, a double tap
+ * selects a word, a tap puts the caret there; a drag on the grip (top left corner) or the edge moves
+ * the words, and the handle on the right side sets how wide the lines go.
  */
 @SuppressLint("ViewConstructor")
 private class TextSpot(context: Context) : View(context) {
     val pad = dp(14f)
+
+    /** The margin around the box inside the view. */
+    val halo = dp(HALO_DP)
+
+    /** The box's size (the letters and their padding), and the view's (with the margin). */
     var boxWidth = 0
         private set
     var boxHeight = 0
         private set
+    val viewWidth get() = boxWidth + 2 * halo.toInt()
+    val viewHeight get() = boxHeight + 2 * halo.toInt()
     var onTap: ((Int) -> Unit)? = null
+    var onSelect: ((from: Int, to: Int) -> Unit)? = null
+    var onWord: ((Int) -> Unit)? = null
+    var onWidth: ((rawX: Float) -> Unit)? = null
     var onDrag: ((dx: Float, dy: Float) -> Unit)? = null
 
     /** Typing in place: the caret is here. */
@@ -686,6 +866,11 @@ private class TextSpot(context: Context) : View(context) {
         color = Color.WHITE
         pathEffect = DashPathEffect(floatArrayOf(dp(7f), dp(5f)), 0f)
     }
+    private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.5f)
+    }
     private val box = RectF()
     private val blink = object : Runnable {
         override fun run() {
@@ -700,6 +885,13 @@ private class TextSpot(context: Context) : View(context) {
     private var downX = 0f
     private var downY = 0f
     private var dragging = false
+    private var part = SPOT
+    private var anchor = 0
+
+    // The last tap on the words: two close together select a word.
+    private var tapAt = 0L
+    private var tapX = 0f
+    private var tapY = 0f
 
     // What the current layout was made for: a drag that changes none of it keeps it.
     private var shownText: String? = null
@@ -707,18 +899,30 @@ private class TextSpot(context: Context) : View(context) {
     private var shownPeriod = 0f
     private var shownWrap = 0f
     private var shownFont = -1
+    private var shownRuns: List<TextRun>? = null
 
-    fun show(text: String, size: Float, color: Int, period: Float = 0f, wrap: Float = 0f, font: Int = -1) {
-        val same = body != null && text == shownText && size == shownSize && period == shownPeriod && abs(wrap - shownWrap) < 1f && font == shownFont
-        val b = if (same) body!! else TextBody(context, text, size, period, wrap, font)
+    /**
+     * Shows [text] with its letters' [runs]. [wrap] is how wide its lines go (0: no wrapping); the box
+     * is that wide when [fixed] (the handle set it), else as wide as the words.
+     */
+    fun show(
+        text: String, size: Float, color: Int, period: Float = 0f, wrap: Float = 0f, font: Int = -1,
+        runs: List<TextRun> = emptyList(), fixed: Boolean = false, shown: (Int) -> Int = { it },
+    ) {
+        val same = body != null && text == shownText && size == shownSize && period == shownPeriod && abs(wrap - shownWrap) < 1f &&
+            font == shownFont && runs == shownRuns
+        val b = if (same) body!! else TextBody(context, text, size, period, wrap, font, runs)
         shownFont = font
         b.paint.color = color
+        b.showColors(shown)
         shownText = text
         shownSize = size
         shownPeriod = period
         shownWrap = wrap
+        shownRuns = runs
         body = b
-        boxWidth = (b.width + 2 * pad).toInt() + size.toInt() / 2 // room for the next letter
+        // Room for the next letter; with a fixed width, the box is that wide.
+        boxWidth = (if (fixed && wrap > 0f) wrap else b.width + size.toInt() / 2).toInt() + (2 * pad).toInt()
         // The school letter's tails may hang below its last row.
         boxHeight = (max(b.height, size) + 2 * pad + if (b.school) size * 0.6f else 0f).toInt()
         caretPaint.color = color
@@ -737,15 +941,15 @@ private class TextSpot(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val b = body ?: return
-        box.set(dp(2f), dp(2f), width - dp(2f), height - dp(2f))
+        box.set(halo + dp(2f), halo + dp(2f), width - halo - dp(2f), height - halo - dp(2f))
         val r = dp(8f)
         canvas.drawRoundRect(box, r, r, outerLine)
         canvas.drawRoundRect(box, r, r, innerLine)
-        canvas.withTranslation(pad, pad) {
+        canvas.withTranslation(halo + pad, halo + pad) {
             scale(1f / b.scale, 1f / b.scale)
             val layout = b.layout
-            if (caret && start != end) {
-                layout.getSelectionPath(min(start, layout.text.length), min(end, layout.text.length), selectionPath)
+            if (start != end) {
+                layout.getSelectionPath(min(min(start, end), layout.text.length), min(max(start, end), layout.text.length), selectionPath)
                 drawPath(selectionPath, selectionPaint)
             }
             layout.draw(this)
@@ -762,6 +966,39 @@ private class TextSpot(context: Context) : View(context) {
                 }
             }
         }
+        // The grip (moves the words) and the width handle.
+        val gx = halo
+        val gy = halo
+        handleFill.color = Chrome.surface
+        handleRing.color = ColorUtils.setAlphaComponent(Chrome.icon, 0x80)
+        canvas.drawCircle(gx, gy, dp(13f), handleFill)
+        canvas.drawCircle(gx, gy, dp(13f), handleRing)
+        handleRing.color = ColorUtils.setAlphaComponent(Chrome.icon, 0xCC)
+        canvas.drawLine(gx - dp(6f), gy, gx + dp(6f), gy, handleRing)
+        canvas.drawLine(gx, gy - dp(6f), gx, gy + dp(6f), handleRing)
+        val hx = width - halo
+        val hy = height / 2f
+        box.set(hx - dp(6f), hy - dp(20f), hx + dp(6f), hy + dp(20f))
+        handleRing.color = ColorUtils.setAlphaComponent(Chrome.icon, 0x80)
+        canvas.drawRoundRect(box, dp(6f), dp(6f), handleFill)
+        canvas.drawRoundRect(box, dp(6f), dp(6f), handleRing)
+    }
+
+    // The text position under a point of the view.
+    private fun offsetAt(x: Float, y: Float): Int {
+        val b = body ?: return 0
+        val layout = b.layout
+        val line = layout.getLineForVertical(((y - halo - pad) * b.scale).toInt())
+        return layout.getOffsetForHorizontal(line, (x - halo - pad) * b.scale)
+    }
+
+    // What a press at a point of the view touches: the width handle, the grip, the letters, or the edge.
+    private fun partAt(x: Float, y: Float): Int {
+        val reach = dp(26f)
+        if (hypot(x - (width - halo), y - height / 2f) <= reach) return WIDTH
+        if (hypot(x - halo, y - halo) <= reach) return EDGE
+        val inset = halo + pad * 0.6f
+        return if (x >= inset && x <= width - inset && y >= inset && y <= height - inset) SPOT else EDGE
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -771,22 +1008,37 @@ private class TextSpot(context: Context) : View(context) {
                 downX = e.rawX
                 downY = e.rawY
                 dragging = false
+                part = partAt(e.x, e.y)
+                anchor = offsetAt(e.x, e.y)
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = e.rawX - downX
                 val dy = e.rawY - downY
                 if (!dragging && hypot(dx, dy) > slop) dragging = true
-                if (dragging) {
-                    downX = e.rawX
-                    downY = e.rawY
-                    onDrag?.invoke(dx, dy)
+                if (dragging) when (part) {
+                    // Over the letters it selects, from where it began.
+                    SPOT -> onSelect?.invoke(anchor, offsetAt(e.x, e.y))
+                    WIDTH -> onWidth?.invoke(e.rawX)
+                    else -> {
+                        downX = e.rawX
+                        downY = e.rawY
+                        onDrag?.invoke(dx, dy)
+                    }
                 }
             }
-            MotionEvent.ACTION_UP -> if (!dragging) {
-                val b = body ?: return true
-                val layout = b.layout
-                val line = layout.getLineForVertical(((e.y - pad) * b.scale).toInt())
-                onTap?.invoke(layout.getOffsetForHorizontal(line, (e.x - pad) * b.scale))
+            MotionEvent.ACTION_UP -> if (!dragging && part != WIDTH) {
+                val at = offsetAt(e.x, e.y)
+                val now = SystemClock.uptimeMillis()
+                if (now - tapAt < DOUBLE_TAP_MS && hypot(e.rawX - tapX, e.rawY - tapY) < dp(30f)) {
+                    // A double tap selects the word.
+                    tapAt = 0L
+                    onWord?.invoke(at)
+                } else {
+                    tapAt = now
+                    tapX = e.rawX
+                    tapY = e.rawY
+                    onTap?.invoke(at)
+                }
             }
         }
         return true
@@ -794,6 +1046,11 @@ private class TextSpot(context: Context) : View(context) {
 
     private companion object {
         const val BLINK_MS = 530L
+        const val DOUBLE_TAP_MS = 450L
+        const val HALO_DP = 24f
+        const val SPOT = 0
+        const val EDGE = 1
+        const val WIDTH = 2
     }
 }
 
@@ -813,7 +1070,9 @@ private class TextBar(context: Context, private var color: Int, private var size
             field = value
             invalidate()
         }
-    var onColor: ((Int) -> Unit)? = null
+    /** A colour was picked; true when it is now the whole text's ink (false: only some letters took it). */
+    var onColor: ((Int) -> Boolean)? = null
+    var onStyle: ((flag: Int) -> Unit)? = null
     var onSize: ((Int) -> Unit)? = null
     var onKeyboard: (() -> Unit)? = null
 
@@ -822,6 +1081,18 @@ private class TextBar(context: Context, private var color: Int, private var size
         set(value) {
             field = value
             invalidate()
+        }
+
+    /** Lit when every selected letter (or all the text) is bold, or italic. */
+    var bold = false
+        set(value) {
+            if (field != value) invalidate()
+            field = value
+        }
+    var italic = false
+        set(value) {
+            if (field != value) invalidate()
+            field = value
         }
 
     /** Typing in place, not on the card. */
@@ -869,7 +1140,25 @@ private class TextBar(context: Context, private var color: Int, private var size
         textSize = dp(20f)
     }
     private val secondDivider get() = sizeX(TextEditor.SIZES_DP.lastIndex) + sizeW / 2 + gap
-    private val swatchX get() = secondDivider + gap + keyW / 2
+
+    // Bold and italic, two keys of their own between the sizes and the colours.
+    private val boldX get() = secondDivider + gap + keyW / 2
+    private val italicX get() = boldX + keyW + dp(STYLE_GAP_DP)
+    private val thirdDivider get() = italicX + keyW / 2 + gap
+    private val swatchX get() = thirdDivider + gap + keyW / 2
+    private val styleBold = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Fonts.bold(context)
+        textAlign = Paint.Align.CENTER
+        textSize = dp(22f)
+    }
+
+    // (No italic face for the bar: the «C» leans by a skew.)
+    private val styleItalic = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Fonts.regular(context)
+        textAlign = Paint.Align.CENTER
+        textSize = dp(22f)
+        textSkewX = -0.25f
+    }
 
     // The colours in a fixed 4 × 2 grid, so each one stays where the hand learnt it.
     private fun dotX(i: Int) = swatchX + keyW / 2 + dp(SWATCH_GAP_DP) + dotW * (i % COLUMNS + 0.5f)
@@ -904,6 +1193,7 @@ private class TextBar(context: Context, private var color: Int, private var size
         canvas.drawRect(firstDivider - dp(0.5f), cy - half, firstDivider + dp(0.5f), cy + half, fill)
         canvas.drawRect(fontDivider - dp(0.5f), cy - half, fontDivider + dp(0.5f), cy + half, fill)
         canvas.drawRect(secondDivider - dp(0.5f), cy - half, secondDivider + dp(0.5f), cy + half, fill)
+        canvas.drawRect(thirdDivider - dp(0.5f), cy - half, thirdDivider + dp(0.5f), cy + half, fill)
 
         // «Letra»: «Aa» in the text's letter, and its name.
         if (fontOpen) {
@@ -931,9 +1221,23 @@ private class TextBar(context: Context, private var color: Int, private var size
             canvas.drawText("Aa", x, cy - (letter.descent() + letter.ascent()) / 2f, letter)
         }
 
+        // Bold and italic: lit when every selected letter (or all the text) has it.
+        styleKey(canvas, boldX, cy, "N", bold, styleBold)
+        styleKey(canvas, italicX, cy, "C", italic, styleItalic)
+
         // The ink in use, large, then every colour small with a ring on the chosen one.
         swatch(canvas, swatchX, cy, dp(SWATCH_DP), color, surface, false)
         Presets.COLORS.forEachIndexed { i, c -> swatch(canvas, dotX(i), dotY(i), dp(DOT_DP), c, surface, c == color) }
+    }
+
+    private fun styleKey(canvas: Canvas, x: Float, cy: Float, label: String, on: Boolean, paint: Paint) {
+        if (on) {
+            fill.color = ColorUtils.setAlphaComponent(OrbStyle.TEAL, if (Chrome.dark > 0.5f) 0x55 else 0x24)
+            box.set(x - keyW / 2, cy - keyW / 2, x + keyW / 2, cy + keyW / 2)
+            canvas.drawRoundRect(box, corner, corner, fill)
+        }
+        paint.color = Chrome.text
+        canvas.drawText(label, x, cy - (paint.descent() + paint.ascent()) / 2f, paint)
     }
 
     private fun swatch(canvas: Canvas, x: Float, y: Float, r: Float, c: Int, surface: Int, ringed: Boolean) {
@@ -953,6 +1257,8 @@ private class TextBar(context: Context, private var color: Int, private var size
         if (abs(x - keyX) <= keyW / 2 + gap) return KEY
         if (abs(x - fontX) <= fontW / 2 + gap / 2) return FONT
         if (!sizesOff) for (i in TextEditor.SIZES_DP.indices) if (abs(x - sizeX(i)) <= sizeW / 2) return SIZE + i
+        if (abs(x - boldX) <= keyW / 2 + dp(STYLE_GAP_DP) / 2) return BOLD_KEY
+        if (abs(x - italicX) <= keyW / 2 + dp(STYLE_GAP_DP) / 2) return ITALIC_KEY
         // The grid's outer rows reach to the bar's edges, so a slightly high or low touch still counts.
         for (i in Presets.COLORS.indices) {
             val rowHit = if (i / COLUMNS == 0) y < height / 2f else y >= height / 2f
@@ -974,9 +1280,12 @@ private class TextBar(context: Context, private var color: Int, private var size
         when {
             item == KEY -> onKeyboard?.invoke()
             item == FONT -> onFontKey?.invoke()
+            item == BOLD_KEY -> onStyle?.invoke(TextRun.BOLD)
+            item == ITALIC_KEY -> onStyle?.invoke(TextRun.ITALIC)
             item >= COLOUR -> {
-                color = Presets.COLORS[item - COLOUR]
-                onColor?.invoke(color)
+                val c = Presets.COLORS[item - COLOUR]
+                // With letters selected only they change: the ring stays on the text's own ink.
+                if (onColor?.invoke(c) != false) color = c
             }
             else -> {
                 sizeIndex = item - SIZE
@@ -989,8 +1298,12 @@ private class TextBar(context: Context, private var color: Int, private var size
     companion object {
         const val HEIGHT_DP = 64f
 
-        /** All its keys, with the side margins: 2 × 12 + 44 + 6 × 10 + 64 + 3 × 52 + 44 + 6 + 4 × 30. */
-        const val WIDTH_DP = 518f
+        /**
+         * All its keys, with the side margins: 2 × 12 + 44 + 6 × 10 + 64 + 3 × 52 + 44 + 6 + 4 × 30,
+         * and bold and italic (2 × 44 + 4 between, 10 on each side).
+         */
+        const val WIDTH_DP = 518f + 10f + 2 * 44f + 4f + 10f
+        private const val STYLE_GAP_DP = 4f
         private const val FONT_DP = 64f
         private const val PAD_DP = 12f
         private const val KEY_DP = 44f
@@ -1008,6 +1321,8 @@ private class TextBar(context: Context, private var color: Int, private var size
         private const val NOTHING = -1
         private const val KEY = 0
         private const val FONT = 1
+        private const val BOLD_KEY = 5
+        private const val ITALIC_KEY = 6
         private const val SIZE = 10
         private const val COLOUR = 20
     }
