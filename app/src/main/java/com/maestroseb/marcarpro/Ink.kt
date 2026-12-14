@@ -229,8 +229,13 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
      * ([x], [y]) along the sides [u] and [v]: the selection's side handles. [words] and [runs] are
      * kept unless given.
      */
-    internal fun relayText(body: TextBody, wrap: Float, x: Float, y: Float, u: PointF, v: PointF, words: String? = null) {
+    internal fun relayText(
+        body: TextBody, wrap: Float, x: Float, y: Float, u: PointF, v: PointF, words: String? = null,
+        size: Float = this.size, period: Float = this.period,
+    ) {
         if (words != null) text = words
+        this.size = size
+        this.period = period
         this.wrap = wrap
         hard = true
         this.body = body

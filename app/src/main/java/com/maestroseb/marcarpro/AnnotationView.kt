@@ -257,7 +257,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
      * are applied to the strokes only when the finger lifts. DESELECT swallows a tap on empty
      * space that only cleared the selection.
      */
-    private enum class Gesture { NONE, LASSO, MOVE, SCALE, ROTATE, PINCH, DESELECT, PAN, PLACE }
+    private enum class Gesture { NONE, LASSO, MOVE, SCALE, ROTATE, PINCH, DESELECT, PAN, PLACE, WRAP }
 
     private var gesture = Gesture.NONE
     private var pointerId = NO_POINTER
@@ -1424,18 +1424,33 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         boxPath.lineTo(p[4], p[5])
         boxPath.close()
         canvas.drawPath(boxPath, boxPaint)
-        // Stem and rotate handle (a round arrow inside a circle).
-        val topX = (p[0] + p[2]) / 2f
-        val topY = (p[1] + p[3]) / 2f
-        canvas.drawLine(topX, topY, p[8], p[9], handleRing)
         val hr = dp(HANDLE_DP)
-        for (k in 0 until 5) {
-            canvas.drawCircle(p[2 * k], p[2 * k + 1], hr, handleFill)
-            canvas.drawCircle(p[2 * k], p[2 * k + 1], hr, handleRing)
+        // A text on the ruling only changes width: no corners to scale, no handle to turn it.
+        if (!ruledSelection()) {
+            // Stem and rotate handle (a round arrow inside a circle).
+            val topX = (p[0] + p[2]) / 2f
+            val topY = (p[1] + p[3]) / 2f
+            canvas.drawLine(topX, topY, p[8], p[9], handleRing)
+            for (k in 0 until 5) {
+                canvas.drawCircle(p[2 * k], p[2 * k + 1], hr, handleFill)
+                canvas.drawCircle(p[2 * k], p[2 * k + 1], hr, handleRing)
+            }
+            val ar = hr * 0.5f
+            tmpRect.set(p[8] - ar, p[9] - ar, p[8] + ar, p[9] + ar)
+            canvas.drawArc(tmpRect, -20f, 250f, false, handleRing)
         }
-        val ar = hr * 0.5f
-        tmpRect.set(p[8] - ar, p[9] - ar, p[8] + ar, p[9] + ar)
-        canvas.drawArc(tmpRect, -20f, 250f, false, handleRing)
+        // A straight text's width handles: upright pills in the middle of its sides.
+        if (sideHandles()) {
+            val my = (p[1] + p[5]) / 2f
+            val hw = dp(SIDE_PILL_W_DP) / 2f
+            val hh = dp(SIDE_PILL_H_DP) / 2f
+            for (k in 0..1) {
+                val sx = p[2 * k]
+                tmpRect.set(sx - hw, my - hh, sx + hw, my + hh)
+                canvas.drawRoundRect(tmpRect, hw, hw, handleFill)
+                canvas.drawRoundRect(tmpRect, hw, hw, handleRing)
+            }
+        }
     }
 
     /**
@@ -2137,6 +2152,18 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             startZoom(i)
             return
         }
+        // On the whiteboard two fingers always zoom the whole paper, over ink or a selection too:
+        // what the first one had in hand goes back where it was.
+        if (board.paper && contact == Contact.FINGER && pointerId2 == NO_POINTER &&
+            (gesture == Gesture.MOVE || gesture == Gesture.SCALE || gesture == Gesture.ROTATE || gesture == Gesture.DESELECT)
+        ) {
+            val back = lifted.toList()
+            lifted.clear()
+            liveMatrix.reset()
+            for (s in back) invalidateLayer(s.bounds)
+            startZoom(i)
+            return
+        }
         // A second finger on the object being handled turns the gesture into a pinch.
         if (contact == Contact.FINGER && pointerId2 == NO_POINTER &&
             (gesture == Gesture.MOVE || gesture == Gesture.SCALE || gesture == Gesture.ROTATE)
@@ -2210,6 +2237,13 @@ class AnnotationView(context: Context) : ViewGroup(context) {
                 val y = e.getY(i)
                 if (!moved) {
                     if (hypot(x - downX, y - downY) < touchSlop) return
+                    // On the whiteboard a typed text moves only once selected (a tap): a finger sliding
+                    // over one that isn't moves the paper instead, so it isn't moved by mistake.
+                    if (board.paper && !wasSelected && lifted.all { it.tool == InkTool.TEXT }) {
+                        commitTransform()
+                        startPan(i)
+                        return
+                    }
                     // Dragging a selected object keeps it selected; dragging another one just moves it.
                     moved = true
                     menuShown = false
@@ -2241,6 +2275,15 @@ class AnnotationView(context: Context) : ViewGroup(context) {
                 liveMatrix.postScale(k, k, pinchX, pinchY)
                 liveMatrix.postRotate(Math.toDegrees((a - startAngle).toDouble()).toFloat(), pinchX, pinchY)
                 liveMatrix.postTranslate(mx - pinchX, my - pinchY)
+                invalidate()
+            }
+            Gesture.WRAP -> {
+                // The latest position only: moves come once a frame, and the layout is made once for each.
+                val dx = e.getX(i) - wrapFromX
+                if (!wrapMoved && abs(dx) < touchSlop) return
+                wrapMoved = true
+                wrapDx = dx
+                relayWrap()
                 invalidate()
             }
             Gesture.DESELECT, Gesture.PAN, Gesture.PLACE, Gesture.NONE -> Unit
@@ -2281,6 +2324,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
                 select(items)
             }
             Gesture.PAN -> endPan()
+            Gesture.WRAP -> endWrap()
             Gesture.PLACE -> {
                 textNext = false
                 onTextPlace?.invoke(raw?.getX(i) ?: e.getX(i), raw?.getY(i) ?: e.getY(i))
@@ -2364,6 +2408,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             }
             Gesture.MOVE, Gesture.SCALE, Gesture.ROTATE, Gesture.PINCH -> commitTransform()
             Gesture.PAN -> endPan()
+            Gesture.WRAP -> endWrap()
             Gesture.DESELECT, Gesture.PLACE, Gesture.NONE -> Unit
         }
         gesture = Gesture.NONE
@@ -2529,11 +2574,11 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     private fun eraseAt(x: Float, y: Float, radius: Float) {
         for (index in strokes.indices.reversed()) {
             val s = strokes[index]
-            // A cutout isn't ink: the eraser passes over it (select it to delete it).
-            if (s.tool == InkTool.IMAGE || !s.hits(x, y, radius)) continue
+            // A cutout isn't ink: the eraser passes over it (select it to delete it). Nor is a typed
+            // text: it goes only from its menu or by deleting its letters.
+            if (s.tool == InkTool.IMAGE || s.tool == InkTool.TEXT || !s.hits(x, y, radius)) continue
             invalidateLayer(s.bounds)
-            // A text can't be rubbed out letter by letter: it goes whole (undo brings it back).
-            val pieces = if (s.tool == InkTool.TEXT) emptyList() else s.cut(x, y, radius)
+            val pieces = s.cut(x, y, radius)
             strokes.removeAt(index)
             eraseOps.add(History.Op(insert = false, index = index, stroke = s))
             pieces.forEachIndexed { k, piece ->
@@ -2593,7 +2638,12 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         travelled = 0f
         moved = false
         if (selection.isNotEmpty()) {
-            val handle = handleAt(x, y)
+            val handle = if (ruledSelection()) -1 else handleAt(x, y)
+            val side = if (handle < 0) sideAt(x, y) else -1
+            if (side >= 0) {
+                startWrap(side, x)
+                return
+            }
             if (handle == ROTATE_HANDLE) {
                 pivotX = selectionRect.centerX()
                 pivotY = selectionRect.centerY()
@@ -2705,6 +2755,12 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             }
             return
         }
+        // A text on the ruling doesn't fly: it goes upright onto the nearest rows.
+        val only = items.singleOrNull()
+        if (only != null && only.tool == InkTool.TEXT && only.period > 0f && hasRuling()) {
+            settleOnRows(only)
+            return
+        }
         velocity.computeCurrentVelocity(1)
         val vx = velocity.getXVelocity(pointerId)
         val vy = velocity.getYVelocity(pointerId)
@@ -2733,6 +2789,185 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         liveMatrix.reset()
         lifted.clear()
     }
+
+    // region Typed text on the board: width handles and the school ruling
+
+    private val unitX = PointF(1f, 0f)
+    private val unitY = PointF(0f, 1f)
+
+    /** The typed text selected on its own, or null. */
+    private fun selectedText(): Stroke? = selection.singleOrNull()?.takeIf { it.tool == InkTool.TEXT }
+
+    /** Whether the board shows a school ruling a text can sit on (see [ruling]), without making one. */
+    private fun hasRuling(): Boolean {
+        if (!board.paper) return false
+        when (paperStyle) {
+            Paper.DOUBLE, Paper.MONTESSORI, Paper.LAMELA, Paper.LAMELA_PLAIN -> Unit
+            else -> return false
+        }
+        return dp(GRID_DP) * zoom >= dp(MIN_GRID_DP)
+    }
+
+    /**
+     * The selection is a text on the ruling: it has no corners to scale or turn (its rows stay on the
+     * paper's, its size changes only by zooming the whole board), only its sides, for the width.
+     */
+    private fun ruledSelection(): Boolean = selectedText()?.let { it.period > 0f && hasRuling() } == true
+
+    /** Whether [s] is upright (not turned): only then it has width handles. */
+    private fun upright(s: Stroke): Boolean {
+        val p = s.points
+        return p.size == 4 && abs(p[1].y - p[0].y) < 0.01f && p[1].x > p[0].x
+    }
+
+    /** Whether the selected text shows its width handles. */
+    private fun sideHandles(): Boolean = selectedText()?.let(::upright) == true
+
+    /** Which width handle is under ([x], [y]) (0 left, 1 right), or -1. */
+    private fun sideAt(x: Float, y: Float): Int {
+        if (!sideHandles()) return -1
+        selectionBox(null)
+        val my = (boxPts[1] + boxPts[5]) / 2f
+        if (abs(y - my) > dp(SIDE_HIT_H_DP) / zoom) return -1
+        val reach = dp(SIDE_HIT_W_DP) / zoom
+        if (abs(x - boxPts[0]) <= reach) return 0
+        if (abs(x - boxPts[2]) <= reach) return 1
+        return -1
+    }
+
+    // The text whose side is being dragged: as it was, and the working copy that takes its place
+    // (drawn live, off the layer) until the finger lets go.
+    private var wrapBase: Stroke? = null
+    private var wrapWork: Stroke? = null
+    private var wrapIndex = 0
+    private var wrapSide = 0
+    private var wrapFromX = 0f
+    private var wrapDx = 0f
+    private var wrapMoved = false
+    private var wrapWords: String? = null
+    private var wrapSize = 0f
+    private var wrapPeriod = 0f
+    private val wrapRect0 = RectF()
+
+    private fun startWrap(side: Int, x: Float) {
+        val base = selectedText() ?: return
+        val index = strokes.indexOf(base)
+        if (index < 0) return
+        val work = base.copy()
+        wrapBase = base
+        wrapWork = work
+        wrapIndex = index
+        wrapSide = side
+        wrapFromX = x
+        wrapDx = 0f
+        wrapMoved = false
+        // An older text's added line breaks go once, here (not at every move).
+        wrapWords = unbaked(base)
+        wrapSize = base.size
+        wrapPeriod = base.period
+        // On the ruling the text goes back to the paper's size (it may have been scaled before).
+        if (ruledSelection()) ruling()?.let {
+            wrapSize = it.letterSize(base.textFont) / zoom
+            wrapPeriod = it.period / zoom
+        }
+        wrapRect0.set(selectionRect)
+        invalidateLayer(base.bounds)
+        strokes[index] = work
+        lifted.clear()
+        lifted.add(work)
+        liveMatrix.reset()
+        selection.clear()
+        selection.add(work)
+        gesture = Gesture.WRAP
+        invalidate()
+    }
+
+    /** Lays the text out again for the finger's place: its lines wrap at the new width. */
+    private fun relayWrap() {
+        val base = wrapBase ?: return
+        val work = wrapWork ?: return
+        val p = base.points
+        val k = wrapSize / base.size
+        val w0 = (p[1].x - p[0].x) * k
+        val newW = max(w0 + if (wrapSide == 1) wrapDx else -wrapDx, wrapSize * 2f)
+        // The left side moves the box's left edge, the right side its right one.
+        val x0 = if (wrapSide == 0) p[0].x + (p[1].x - p[0].x) - newW else p[0].x
+        val words = wrapWords ?: base.text.orEmpty()
+        val body = TextBody(context, words, wrapSize, wrapPeriod, newW, base.textFont, base.runs)
+        work.relayText(body, newW, x0, p[0].y, unitX, unitY, words, wrapSize, wrapPeriod)
+        // The box's side follows the finger smoothly while the words jump a whole word at a time.
+        val m = dp(10f) / zoom
+        selectionRect.set(work.bounds)
+        selectionRect.inset(-m, -m)
+        val minBox = dp(48f) / zoom
+        if (wrapSide == 1) {
+            selectionRect.right = max(wrapRect0.right + wrapDx, selectionRect.left + minBox)
+        } else {
+            selectionRect.left = min(wrapRect0.left + wrapDx, selectionRect.right - minBox)
+        }
+    }
+
+    private fun endWrap() {
+        val base = wrapBase
+        val work = wrapWork
+        wrapBase = null
+        wrapWork = null
+        wrapWords = null
+        lifted.clear()
+        if (base == null || work == null) return
+        val index = strokes.indexOf(work)
+        if (index < 0) return
+        if (!wrapMoved) {
+            // Only touched: as it was.
+            strokes[index] = base
+            invalidateLayer(base.bounds)
+            select(listOf(base))
+            return
+        }
+        history.record(History.Edited(listOf(History.Op(false, index, base), History.Op(true, index, work))))
+        invalidateLayer(work.bounds)
+        select(listOf(work))
+    }
+
+    /**
+     * A text on the ruling let go after a move: upright again, at the paper's size (if it had been
+     * scaled, or written on another ruling), its first line on the nearest row (the magnet). One
+     * undo step.
+     */
+    private fun settleOnRows(s: Stroke) {
+        val r = ruling()
+        val index = strokes.indexOf(s)
+        if (r == null || index < 0) {
+            commitTransform()
+            select(listOf(s))
+            return
+        }
+        val z = zoom
+        val at = floatArrayOf(s.points[0].x, s.points[0].y)
+        liveMatrix.mapPoints(at)
+        val size = r.letterSize(s.textFont) / z
+        val period = r.period / z
+        val wrap = if (s.wrap > 0f) s.wrap * size / s.size else 0f
+        val words = unbaked(s) ?: s.text.orEmpty()
+        val body = TextBody(context, words, size, period, wrap, s.textFont, s.runs)
+        // Where its first line's baseline is on screen now, and the row line nearest to it.
+        camera.mapPoints(at)
+        val baseline = at[1] + body.firstBaseline * z
+        val dy = (r.lineNear(baseline) - baseline) / z
+        camera.invert(inverse)
+        inverse.mapPoints(at)
+        val next = textStroke(words, s.color, size, at[0], at[1] + dy, unitX, unitY, period, s.font, s.runs, wrap)
+        next.group = s.group
+        invalidateLayer(s.bounds)
+        lifted.clear()
+        liveMatrix.reset()
+        strokes[index] = next
+        history.record(History.Edited(listOf(History.Op(false, index, s), History.Op(true, index, next))))
+        invalidateLayer(next.bounds)
+        select(listOf(next))
+    }
+
+    // endregion
 
     /** The object in hand is thrown: it flies on by itself, and the hand is free for the next one. */
     private fun startFlight(vx: Float, vy: Float) {
@@ -2828,7 +3063,8 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         if (flights.size >= MAX_FLIGHTS) return
         for (f in flights.toList()) {
             val hit = strokes.firstOrNull { s ->
-                s !in offLayer && s !in selection && s.group !in f.ignore && touches(f.now, s)
+                // (A typed text stays on the paper: what flies goes through it.)
+                s.tool != InkTool.TEXT && s !in offLayer && s !in selection && s.group !in f.ignore && touches(f.now, s)
             } ?: continue
             val word = strokes.filter { it.group == hit.group && it !in offLayer && it !in selection }
             if (word.size > MAX_KNOCKED_STROKES) continue
@@ -3106,7 +3342,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         val before = textOnScreen(s)
         val sameWrap = abs(wrap - s.wrap * zoom) < 0.5f
         val same = text == s.text && color == s.color && size == before[2] && x == before[0] && y == before[1] &&
-            TextFonts.resolve(font, period) == s.textFont && runs == s.runs && sameWrap && s.hard
+            TextFonts.resolve(font, period) == s.textFont && runs == s.runs && sameWrap
         if (text == null || index < 0 || same) return
         if (text.isEmpty()) {
             removeStrokes { it === s }
@@ -3331,6 +3567,10 @@ class AnnotationView(context: Context) : ViewGroup(context) {
 
         // Selection handles and gestures.
         const val HANDLE_DP = 11f
+        const val SIDE_PILL_W_DP = 13f
+        const val SIDE_PILL_H_DP = 36f
+        const val SIDE_HIT_W_DP = 22f
+        const val SIDE_HIT_H_DP = 34f
         const val ROTATE_STEM_DP = 34f
         const val ROTATE_HANDLE = 4
         const val MIN_SCALE = 0.15f
