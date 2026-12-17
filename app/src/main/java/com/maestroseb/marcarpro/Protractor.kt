@@ -45,8 +45,8 @@ private val DEG_SIN = FloatArray(181) { sin(Math.toRadians(it.toDouble())).toFlo
 private val DEG_TEXT = Array(181) { it.toString() }
 
 /**
- * A maths tool lying on the board (protractor, ruler): a view of its own over the ink, which the
- * board asks where it is held, whether a point is on it, and how a stroke against its edge goes.
+ * A maths tool lying on the board (protractor, ruler): a view of its own, drawn over the paper and
+ * under the ink (so what is written on it shows), which the board asks where it is held, whether a point is on it, and how a stroke against its edge goes.
  */
 internal interface MathTool {
     val view: View
@@ -54,6 +54,8 @@ internal interface MathTool {
     var grabNext: Boolean
     fun placeIn(w: Int, h: Int)
     fun hitsParent(x: Float, y: Float): Boolean
+    /** The same for the pen (or a fist), which writes (or rubs out) wherever a tool isn't a control. */
+    fun hitsPen(x: Float, y: Float): Boolean = hitsParent(x, y)
     fun onSheet(x: Float, y: Float): Boolean
     fun guideFor(x: Float, y: Float): ((Float, Float, FloatArray) -> Unit)?
     /** The stroke that followed its edge has ended. */

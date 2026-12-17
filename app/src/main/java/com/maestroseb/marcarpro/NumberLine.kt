@@ -666,6 +666,19 @@ internal class NumberLineView(context: Context, private val onClose: () -> Unit)
         return zoneAt(lx, ly) != Zone.NONE
     }
 
+    /**
+     * The pen writes on the line (to ring a number, to draw jumps by hand): it only presses the chips
+     * and, with Saltos on, draws the jumps.
+     */
+    override fun hitsPen(x: Float, y: Float): Boolean {
+        val (lx, ly) = local(x, y)
+        return when (zoneAt(lx, ly)) {
+            Zone.CHIP -> true
+            Zone.JUMP -> jumping
+            else -> false
+        }
+    }
+
     override fun onSheet(x: Float, y: Float): Boolean {
         val (lx, ly) = local(x, y)
         return onStrip(lx, ly) || onLine(lx, ly)

@@ -848,9 +848,10 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             for (t in tools) t.grabNext = false
             // Its handles always; anywhere else on it, a finger moves it (a pen writes on it, and
             // while fingers write, pupils' or a board without a pen, only its plate moves it).
-            val held = tools.lastOrNull { it.hitsParent(ev.x, ev.y) }
-            val grab = if (held == null && !fingersWrite && !fingerDraws) {
-                tools.lastOrNull { it.onSheet(ev.x, ev.y) }?.takeIf { contactOf(ev) == Contact.FINGER }
+            val finger = tools.isEmpty() || contactOf(ev) == Contact.FINGER
+            val held = tools.lastOrNull { if (finger) it.hitsParent(ev.x, ev.y) else it.hitsPen(ev.x, ev.y) }
+            val grab = if (held == null && finger && !fingersWrite && !fingerDraws) {
+                tools.lastOrNull { it.onSheet(ev.x, ev.y) }
             } else null
             grab?.grabNext = true
             onTool = held != null || grab != null
@@ -1060,10 +1061,22 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         color = 0x33000000
     }
 
+    /** The tools are being drawn in their place ([onDraw]), not with the other children, over the ink. */
+    private var drawingTools = false
+
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
+        if (child is MathTool && !drawingTools) false else super.drawChild(canvas, child, drawingTime)
+
     override fun onDraw(canvas: Canvas) {
         if (board.paper) drawPaper(canvas)
         // Part of the paper: ink written over it covers it.
         drawVersionMark(canvas)
+        // The tools lie on the paper, under the ink: what is written on one shows on it.
+        if (tools.isNotEmpty()) {
+            drawingTools = true
+            for (t in tools) if (t.view.visibility == VISIBLE) drawChild(canvas, t.view, drawingTime)
+            drawingTools = false
+        }
         // While the whiteboard moves, its ink is drawn directly (the layer is re-rasterised after).
         if (!panning && !gliding) repaintDirty()
         if (!inkHidden && !panning) {
