@@ -2674,17 +2674,18 @@ class AnnotationView(context: Context) : ViewGroup(context) {
                 startTransform(selection, Gesture.SCALE)
                 return
             }
-            if (selectionRect.contains(x, y)) {
+            // (The box's blank doesn't cover what lies in it.)
+            if (selectionRect.contains(x, y) && !meansOther(x, y)) {
                 wasSelected = true
                 startTransform(selection, Gesture.MOVE)
                 return
             }
         }
-        val hit = strokes.lastOrNull { it !in airborne && it.hits(x, y, dp(16f) / zoom) }
+        val hit = groupAt(x, y)
         if (hit != null) {
             clearSelection()
             wasSelected = false
-            startTransform(strokes.filter { it.group == hit.group }, Gesture.MOVE)
+            startTransform(strokes.filter { it.group == hit }, Gesture.MOVE)
             return
         }
         if (selection.isNotEmpty()) {
@@ -2701,6 +2702,62 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         dragStart = SystemClock.uptimeMillis()
         recordDrag(x, y)
         postDelayed(armHold, LASSO_HOLD_MS)
+    }
+
+    /** What [aim] last gave the group [groupAt] chose. */
+    private var aimed = 0f
+
+    /**
+     * How far a finger at ([x], [y]) is from meaning [s], in dp; MAX_VALUE out of reach. Ink: how far
+     * its line is. A picture or a text is an area, so a line right under the finger goes before it;
+     * the blank of a text's box hardly counts. Of two as near, the smaller.
+     */
+    private fun aim(s: Stroke, x: Float, y: Float): Float {
+        val unit = dp(1f) / zoom
+        if (!s.hits(x, y, AIM_REACH_DP * unit)) return Float.MAX_VALUE
+        val near = when (s.tool) {
+            InkTool.IMAGE -> AIM_PICTURE_DP
+            InkTool.TEXT -> {
+                val b = s.body
+                val p = s.points
+                // The finger in the text's own measures (it may be scaled or turned).
+                fun along(to: InkPoint, size: Float): Float {
+                    val ux = to.x - p[0].x
+                    val uy = to.y - p[0].y
+                    return ((x - p[0].x) * ux + (y - p[0].y) * uy) / max(1e-6f, ux * ux + uy * uy) * size
+                }
+                if (b == null || p.size != 4 || b.onWords(along(p[1], b.width), along(p[3], b.height), s.size * 0.2f)) AIM_WORDS_DP else AIM_BLANK_DP
+            }
+            else -> s.distanceTo(x, y) / unit
+        }
+        return near + AIM_SIZE_DP * min(1f, max(s.bounds.width(), s.bounds.height()) / unit / 800f)
+    }
+
+    /**
+     * The group a finger at ([x], [y]) (board) means: not the one on top, but the nearest to the
+     * finger (as on Windows, 2026-12-17). What a picture covers isn't there.
+     */
+    internal fun groupAt(x: Float, y: Float): Int? {
+        var best: Stroke? = null
+        aimed = Float.MAX_VALUE
+        for (i in strokes.indices.reversed()) {
+            val s = strokes[i]
+            if (s in airborne) continue
+            val a = aim(s, x, y)
+            if (a < aimed) {
+                best = s
+                aimed = a
+            }
+            if (s.tool == InkTool.IMAGE && a < Float.MAX_VALUE) break
+        }
+        return best?.group
+    }
+
+    /** Inside the selection's box but on none of what is selected, and right on other ink: it means that. */
+    private fun meansOther(x: Float, y: Float): Boolean {
+        if (selection.any { aim(it, x, y) < AIM_BLANK_DP }) return false
+        val other = groupAt(x, y) ?: return false
+        return aimed <= AIM_CLEAR_DP && selection.none { it.group == other }
     }
 
     /** Which handle is under ([x], [y]): a corner index (0..3), [ROTATE_HANDLE], or -1. */
@@ -3599,6 +3656,14 @@ class AnnotationView(context: Context) : ViewGroup(context) {
 
         const val ERASER_MAX_DP = 220f
         const val IR_PALM_MIN = 15f
+
+        // What a finger means among things on top of each other (see aim), in dp.
+        const val AIM_REACH_DP = 16f
+        const val AIM_WORDS_DP = 6f
+        const val AIM_PICTURE_DP = 8f
+        const val AIM_BLANK_DP = 16f
+        const val AIM_SIZE_DP = 4f
+        const val AIM_CLEAR_DP = 12f
         const val FADE_MS = 220L
 
         // Page turn: how far the ink slides (a share of the width) and for how long.

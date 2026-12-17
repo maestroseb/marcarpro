@@ -271,6 +271,14 @@ class Stroke(val tool: InkTool, color: Int, size: Float, val speedUnit: Float) {
         return false
     }
 
+    /** How far ([x], [y]) is from the visible ink of a pen's stroke (0 on it). */
+    fun distanceTo(x: Float, y: Float): Float {
+        if (points.isEmpty()) return Float.MAX_VALUE
+        var d = hypot(x - points[0].x, y - points[0].y)
+        for (i in 1 until points.size) d = min(d, distanceToSegment(x, y, points[i - 1], points[i]))
+        return max(0f, d - reach)
+    }
+
     /** Whether ([x], [y]) is on the picture (its corners may be rotated). */
     private fun insideQuad(x: Float, y: Float): Boolean {
         if (points.size != 4) return false

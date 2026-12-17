@@ -118,6 +118,15 @@ internal class TextBody(
     val width get() = layout.width / scale
     val height get() = layout.height / scale
 
+    /** Whether ([x], [y]), from the text's top left, is on something written (not in a short line's blank). */
+    fun onWords(x: Float, y: Float, pad: Float): Boolean {
+        val lx = x * scale
+        val ly = (y * scale).toInt()
+        if (ly < 0 || ly > layout.height) return false
+        val line = layout.getLineForVertical(ly)
+        return layout.getLineWidth(line) > 0f && lx >= layout.getLineLeft(line) - pad * scale && lx <= layout.getLineRight(line) + pad * scale
+    }
+
     /** Where the first line sits, below the text's top. */
     val firstBaseline get() = layout.getLineBaseline(0) / scale
 
