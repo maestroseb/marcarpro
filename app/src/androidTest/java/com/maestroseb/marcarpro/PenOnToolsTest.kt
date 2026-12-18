@@ -117,6 +117,27 @@ class PenOnToolsTest {
         assertTrue("its ink went with the finger", reds(picture(), y.toInt()) < w * 0.02f)
     }
 
+    /** The same for what was written elsewhere and dragged or thrown onto the line. */
+    @Test
+    fun aFingerTakesWhatWasMovedOntoTheLine() {
+        open()
+        val y = line.translationY + line.height * 0.5f
+        val away = if (y > h / 2f) y - h * 0.35f else y + h * 0.35f
+        drag(MotionEvent.TOOL_TYPE_STYLUS, w * 0.4f, away, w * 0.6f, away)
+        Thread.sleep(1500)
+        val before = line.translationX to line.translationY
+        drag(MotionEvent.TOOL_TYPE_FINGER, w * 0.5f, away, w * 0.5f, y)
+        Thread.sleep(3000) // wherever it slides to, if it was let go fast
+        val p = picture()
+        val top = line.translationY.toInt()
+        val at = (top + 10 until top + line.height - 10 step 6).maxByOrNull { reds(p, it) }!!
+        assertTrue("it lies on the line", reds(p, at) > w * 0.15f)
+        drag(MotionEvent.TOOL_TYPE_FINGER, w * 0.5f, at.toFloat(), w * 0.5f, away)
+        assertEquals("the line stays", before, line.translationX to line.translationY)
+        Thread.sleep(1500)
+        assertTrue("its ink went with the finger", reds(picture(), at) < w * 0.02f)
+    }
+
     /** A picture doesn't hide a tool laid on it, nor the ink written on the tool. */
     @Test
     fun aToolShowsOverAPicture() {

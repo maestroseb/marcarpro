@@ -884,6 +884,15 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         }
     }
 
+    /**
+     * [items], moved or thrown, lie now where they were let go: on a tool they count as written there
+     * (a finger takes them, not the tool), off it no more. A picture goes under the tools.
+     */
+    private fun noteMoved(items: List<Stroke>) {
+        for (s in items) toolInk -= s.group
+        for (s in items) if (s.tool != InkTool.IMAGE) noteToolInk(s)
+    }
+
     private val toolPoint = FloatArray(2)
     private val toolRect = RectF()
 
@@ -2915,6 +2924,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             for (s in items) s.transform(m, scale)
             history.record(History.Transformed(items, m, scale))
             for (s in items) invalidateLayer(s.bounds)
+            noteMoved(items)
         }
         liveMatrix.reset()
         lifted.clear()
@@ -3338,6 +3348,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             val scale = f.matrix.mapRadius(1f)
             for (s in f.items) s.transform(f.matrix, scale)
             f.chain.changes += History.Transformed(f.items, Matrix(f.matrix), scale)
+            noteMoved(f.items)
             for (s in f.items) invalidateLayer(s.bounds)
         }
         f.chain.flying--
