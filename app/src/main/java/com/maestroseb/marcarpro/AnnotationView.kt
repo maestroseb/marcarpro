@@ -885,6 +885,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     }
 
     private val toolPoint = FloatArray(2)
+    private val toolRect = RectF()
 
     /**
      * A finger on what was written over a tool means that ink, not the tool under it (as on Windows,
@@ -1149,9 +1150,16 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         }
         if (overPictures) {
             drawTools(canvas)
-            if (toolInk.isNotEmpty()) canvas.withMatrix(camera) {
-                for (s in strokes) if (s.group in toolInk && s.tool != InkTool.IMAGE && s !in offLayer) drawStroke(this, s, 1f)
-                canvas.withMatrix(liveMatrix) { for (s in lifted) if (s.group in toolInk && s.tool != InkTool.IMAGE) drawStroke(this, s, 1f) }
+            // (Only where a tool covers it: elsewhere it already shows.)
+            if (toolInk.isNotEmpty()) for (t in tools) {
+                toolRect.set(0f, 0f, t.view.width.toFloat(), t.view.height.toFloat())
+                t.view.matrix.mapRect(toolRect)
+                canvas.withClip(toolRect) {
+                    withMatrix(camera) {
+                        for (s in strokes) if (s.group in toolInk && s.tool != InkTool.IMAGE && s !in offLayer) drawStroke(this, s, 1f)
+                        withMatrix(liveMatrix) { for (s in lifted) if (s.group in toolInk && s.tool != InkTool.IMAGE) drawStroke(this, s, 1f) }
+                    }
+                }
             }
         }
         drawTextLeader(canvas)
