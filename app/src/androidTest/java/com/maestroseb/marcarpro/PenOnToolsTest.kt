@@ -102,4 +102,36 @@ class PenOnToolsTest {
         drag(MotionEvent.TOOL_TYPE_FINGER, w * 0.5f, y - 4f, w * 0.5f, y - 204f)
         assertTrue("a finger moves it (${before.second} → ${line.translationY})", line.translationY < before.second - 100f)
     }
+
+    /** What was written on the line is taken by a finger on it; the line stays, and moves elsewhere. */
+    @Test
+    fun aFingerTakesWhatWasWrittenOnTheLine() {
+        open()
+        val y = line.translationY + line.height * 0.5f
+        drag(MotionEvent.TOOL_TYPE_STYLUS, w * 0.4f, y, w * 0.6f, y)
+        Thread.sleep(1500)
+        val before = line.translationX to line.translationY
+        drag(MotionEvent.TOOL_TYPE_FINGER, w * 0.5f, y, w * 0.5f, y - h * 0.3f)
+        assertEquals("the line stays", before, line.translationX to line.translationY)
+        Thread.sleep(1500)
+        assertTrue("its ink went with the finger", reds(picture(), y.toInt()) < w * 0.02f)
+    }
+
+    /** A picture doesn't hide a tool laid on it, nor the ink written on the tool. */
+    @Test
+    fun aToolShowsOverAPicture() {
+        open()
+        val blue = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        instrumentation.runOnMainSync {
+            ink.showBoard(ink.newBoard(listOf(Stroke.picture(blue, null, 0f, 0f, w.toFloat(), h.toFloat()).apply { group = 1 })))
+        }
+        Thread.sleep(800)
+        val y = (line.translationY + line.height * 0.5f)
+        drag(MotionEvent.TOOL_TYPE_STYLUS, w * 0.4f, y, w * 0.6f, y)
+        Thread.sleep(1500)
+        val p = picture()
+        assertTrue("the ink on it shows", reds(p, y.toInt()) > w * 0.18f)
+        val pale = (0 until h).count { k -> p.getPixel(w / 4, k).let { Color.red(it) > 150 && Color.green(it) > 150 } }
+        assertTrue("the line shows over the picture ($pale px)", pale > line.height / 4)
+    }
 }

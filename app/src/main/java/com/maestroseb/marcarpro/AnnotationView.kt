@@ -696,6 +696,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         turnStart = if (direction != 0) now else 0L
         turnShift = -shift
         board = next
+        toolInk.clear()
         lifted.clear()
         panning = false
         redrawLayer()
@@ -849,6 +850,10 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             // Its handles always; anywhere else on it, a finger moves it (a pen writes on it, and
             // while fingers write, pupils' or a board without a pen, only its plate moves it).
             val finger = tools.isEmpty() || contactOf(ev) == Contact.FINGER
+            if (finger && tools.isNotEmpty() && !fingersWrite && !fingerDraws && inkOverTool(ev.x, ev.y)) {
+                onTool = false
+                return true
+            }
             val held = tools.lastOrNull { if (finger) it.hitsParent(ev.x, ev.y) else it.hitsPen(ev.x, ev.y) }
             val grab = if (held == null && finger && !fingersWrite && !fingerDraws) {
                 tools.lastOrNull { it.onSheet(ev.x, ev.y) }
@@ -857,6 +862,40 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             onTool = held != null || grab != null
         }
         return !onTool
+    }
+
+    /** The groups written over a tool that is still open: a finger on them takes them, not the tool. */
+    private val toolInk = HashSet<Int>()
+
+    /** Notes [s], just written, if any of it lies on a tool. */
+    private fun noteToolInk(s: Stroke) {
+        if (tools.isEmpty()) {
+            toolInk.clear()
+            return
+        }
+        for (q in s.points) {
+            toolPoint[0] = q.x
+            toolPoint[1] = q.y
+            camera.mapPoints(toolPoint)
+            if (tools.any { it.onSheet(toolPoint[0], toolPoint[1]) }) {
+                toolInk += s.group
+                return
+            }
+        }
+    }
+
+    private val toolPoint = FloatArray(2)
+
+    /**
+     * A finger on what was written over a tool means that ink, not the tool under it (as on Windows,
+     * 2026-12-18); so do a selection's handles and menu. The tool's own controls go first.
+     */
+    private fun inkOverTool(x: Float, y: Float): Boolean {
+        if (inkHidden || !annotating || tools.any { it.hitsPen(x, y) }) return false
+        if (!menuRect.isEmpty && menuRect.contains(x, y)) return true
+        val (bx, by) = toBoard(x, y).let { it[0] to it[1] }
+        if (selection.isNotEmpty() && (selectionRect.contains(bx, by) || sideAt(bx, by) >= 0 || !ruledSelection() && handleAt(bx, by) >= 0)) return true
+        return toolInk.isNotEmpty() && groupAt(bx, by) in toolInk && aimed <= AIM_CLEAR_DP
     }
 
     /** What touched the glass, for a touch not yet the ink's. */
@@ -1067,16 +1106,21 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
         if (child is MathTool && !drawingTools) false else super.drawChild(canvas, child, drawingTime)
 
+    private fun drawTools(canvas: Canvas) {
+        if (tools.isEmpty()) return
+        drawingTools = true
+        for (t in tools) if (t.view.visibility == VISIBLE) drawChild(canvas, t.view, drawingTime)
+        drawingTools = false
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (board.paper) drawPaper(canvas)
         // Part of the paper: ink written over it covers it.
         drawVersionMark(canvas)
-        // The tools lie on the paper, under the ink: what is written on one shows on it.
-        if (tools.isNotEmpty()) {
-            drawingTools = true
-            for (t in tools) if (t.view.visibility == VISIBLE) drawChild(canvas, t.view, drawingTime)
-            drawingTools = false
-        }
+        // The tools lie on the paper, under the ink: what is written on one shows on it. With pictures
+        // on the board, which would hide them, they go over it all and what was written on them again.
+        val overPictures = tools.isNotEmpty() && !inkHidden && strokes.any { it.tool == InkTool.IMAGE }
+        if (!overPictures) drawTools(canvas)
         // While the whiteboard moves, its ink is drawn directly (the layer is re-rasterised after).
         if (!panning && !gliding) repaintDirty()
         if (!inkHidden && !panning) {
@@ -1102,6 +1146,13 @@ class AnnotationView(context: Context) : ViewGroup(context) {
             drawMagic(canvas)
             drawErasers(canvas)
             if (gesture == Gesture.LASSO && lassoArmed) drawLasso(canvas)
+        }
+        if (overPictures) {
+            drawTools(canvas)
+            if (toolInk.isNotEmpty()) canvas.withMatrix(camera) {
+                for (s in strokes) if (s.group in toolInk && s.tool != InkTool.IMAGE && s !in offLayer) drawStroke(this, s, 1f)
+                canvas.withMatrix(liveMatrix) { for (s in lifted) if (s.group in toolInk && s.tool != InkTool.IMAGE) drawStroke(this, s, 1f) }
+            }
         }
         drawTextLeader(canvas)
         // The selection box and the menu are drawn in screen coordinates: on a zoomed whiteboard they
@@ -2498,6 +2549,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
                 s.endTime = SystemClock.uptimeMillis()
                 s.group = if (live.tool == Tool.SHAPE) board.nextGroup++ else groupFor(s)
                 strokes.add(s)
+                noteToolInk(s)
                 val c = shape?.center
                 if (shape == null) {
                     // It stays as written, and where it is: wet, until it dries into the layer.
