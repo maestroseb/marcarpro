@@ -440,6 +440,7 @@ class OverlayService : Service() {
         dock(driveCard!!, driveParams)
         timerCard = TimerCardView(this, onOutside = ::hideTimerCard, onDone = ::hideTimerCard)
         dock(timerCard!!, timerParams)
+        textEditor().dock()
 
         // 2. Clear-all: press and hold.
         val trash = TrashView(this)
@@ -448,7 +449,10 @@ class OverlayService : Service() {
         trashF.attach(prefs.position(TRASH_POSITION, Point(screen.x - dpi(TRASH_RIGHT_DP), dpi(TRASH_TOP_DP))))
         reserve(PanelTouch.AREA_TRASH, trashF)
         trash.setOnTouchListener(quiet.waking(FloatGestures(trashF, CLEAR_HOLD_MS,
-            onTap = { toast(R.string.clear_hold) },
+            onTap = {
+                textEditor?.finish(commit = true)
+                toast(R.string.clear_hold)
+            },
             onLongPress = ::clearAll,
             onPressChanged = { pressing -> trash.hold(pressing, CLEAR_HOLD_MS) },
             onDragEnd = { x, y, _ ->
@@ -575,6 +579,7 @@ class OverlayService : Service() {
             // The cursor badge switches writing ↔ using the screen; while in use, the orb brings the pen back.
             // The colour dot opens the colours right there (or press it and slide onto one).
             onTap = {
+                textEditor?.finish(commit = true)
                 when {
                     orbitView.editing -> orbitView.stopEditing()
                     // On the whiteboard the badge is "Pupils" (its screen button goes back to the screen).
@@ -592,7 +597,10 @@ class OverlayService : Service() {
                 }
             },
             // Holding the cursor badge goes straight to "Pupils" (a shortcut past the ring).
-            onLongPress = { if (orb.downOnBadge) pupilsNow() else undo() },
+            onLongPress = {
+                textEditor?.finish(commit = true)
+                if (orb.downOnBadge) pupilsNow() else undo()
+            },
             // A slow press on the dot (or on the badge already showing "Pupils") is still a tap, never an undo.
             longPressEnabled = { !orb.downOnDot && !(orb.downOnBadge && orb.pupilsBadge) },
             onDragStart = {
@@ -778,6 +786,7 @@ class OverlayService : Service() {
         showPaperPicker(false)
         hideBoards()
         showPagePill(false)
+        textEditor?.undock()
         for (v in docked) runCatching { wm.removeView(v) }
         docked.clear()
         hidePalette()
@@ -1161,6 +1170,7 @@ class OverlayService : Service() {
     private fun textEditor() = textEditor ?: TextEditor(this, wm).also { ed ->
         textEditor = ed
         ed.onDone = ::onTextDone
+        ed.onControls = ::onControl
         ed.onLeader = { canvas?.setTextLeader(it) }
         ed.shownColor = { canvas?.inkShown(it) ?: it }
         ed.keyboardBounds = { TouchRelayService.instance?.keyboardBounds() }
@@ -1170,6 +1180,9 @@ class OverlayService : Service() {
             panel?.setArea(PanelTouch.AREA_TEXT_KEYBOARD, keyboard)
         }
     }
+
+    private fun onControl(x: Float, y: Float): Boolean =
+        (listOfNotNull(orbFloater, trashFloater, whiteFloater) + quickFloaters).any { it.view.isShown && it.bounds().contains(x.toInt(), y.toInt()) }
 
     /** A new text where the teacher tapped: the first line's middle on the tap. */
     private fun newText(x: Float, y: Float) {
@@ -1295,6 +1308,7 @@ class OverlayService : Service() {
 
     /** Pressing the colour dot and sliding: the colours open, follow the finger, and letting go picks. */
     private fun slideColors(x: Float, y: Float, end: Boolean) {
+        textEditor?.finish(commit = true)
         val view = colorRing ?: return
         if (!view.isOpen) openColors()
         if (!end) {
@@ -3082,6 +3096,7 @@ class OverlayService : Service() {
     }
 
     private fun clearAll() {
+        textEditor?.finish(commit = true)
         val ink = canvas ?: return
         if (!ink.clearAll()) {
             toast(R.string.nothing_to_clear)
@@ -3260,6 +3275,7 @@ class OverlayService : Service() {
      * colour in use opens the colours around the orb to keep a different one there.
      */
     private fun onQuickColor(i: Int) {
+        textEditor?.finish(commit = true)
         val color = prefs.quickColors.getOrNull(i) ?: return
         lastActivity = SystemClock.uptimeMillis()
         hidePalette()

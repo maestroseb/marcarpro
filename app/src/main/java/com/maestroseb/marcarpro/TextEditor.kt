@@ -198,6 +198,24 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private val screen = wm.screenSize()
 
     private var root: FrameLayout? = null
+
+    // The windows of the card and of the words, there all along (see [dock]); what they show, only while typing.
+    private val host = object : FrameLayout(context) {
+        override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                // Touches on the on-screen keyboard (another app's window) come with no position.
+                val placed = e.rawX != 0f || e.rawY != 0f
+                if (placed && !onSpot(e.rawX, e.rawY) && onControls?.invoke(e.rawX, e.rawY) != true) finish(commit = true)
+                return false
+            }
+            return super.dispatchTouchEvent(e)
+        }
+    }
+    private val spotHost = FrameLayout(context)
+    private var docked = false
+
+    /** Whether a floating button is there: a touch on one doesn't end the typing (a tap on it does, by itself). */
+    var onControls: ((x: Float, y: Float) -> Boolean)? = null
     private lateinit var card: LinearLayout
     private lateinit var field: Field
     private lateinit var bar: TextBar
@@ -429,15 +447,6 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placed() }
         }
         val window = object : FrameLayout(context) {
-            override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-                if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    // Touches on the on-screen keyboard (another app's window) come with no position.
-                    if ((e.rawX != 0f || e.rawY != 0f) && !onSpot(e.rawX, e.rawY)) finish(commit = true)
-                    return false
-                }
-                return super.dispatchTouchEvent(e)
-            }
-
             override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
                 super.onWindowFocusChanged(hasWindowFocus)
                 if (!hasWindowFocus) return
@@ -511,13 +520,51 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         refreshSpot(attach = false)
         arrange(attach = false)
         styleKeys()
-        wm.addView(window, rootParams)
-        wm.addView(spot, spotParams)
+        dock()
+        host.addView(window)
+        spotHost.addView(spot)
+        rootParams.flags = rootParams.flags and PARKED.inv()
+        spotParams.flags = spotParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        host.visibility = View.VISIBLE
+        spotHost.visibility = View.VISIBLE
+        wm.updateViewLayout(host, rootParams)
+        wm.updateViewLayout(spotHost, spotParams)
+        window.requestApplyInsets()
         window.postDelayed(watch, FIRST_WATCH_MS)
 
         card.alpha = 0f
         card.translationY = dp(RISE_DP)
         card.animate().alpha(1f).translationY(0f).setDuration(RISE_MS).setInterpolator(EASE).withLayer().start()
+    }
+
+    /**
+     * Adds the two windows, hidden, once: added before the floating buttons they stay under them, so
+     * the orb can always be moved out of the way (a window added later covers the ones before it).
+     */
+    fun dock() {
+        if (docked) return
+        docked = true
+        park(attached = false)
+        wm.addView(host, rootParams)
+        wm.addView(spotHost, spotParams)
+    }
+
+    fun undock() {
+        if (!docked) return
+        finish(commit = true)
+        docked = false
+        runCatching { wm.removeView(spotHost) }
+        runCatching { wm.removeView(host) }
+    }
+
+    private fun park(attached: Boolean = true) {
+        rootParams.flags = rootParams.flags or PARKED
+        spotParams.flags = spotParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        host.visibility = View.INVISIBLE
+        spotHost.visibility = View.INVISIBLE
+        if (!attached) return
+        runCatching { wm.updateViewLayout(host, rootParams) }
+        runCatching { wm.updateViewLayout(spotHost, spotParams) }
     }
 
     private fun draft(): Draft {
@@ -535,8 +582,9 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         imm.hideSoftInputFromWindow(field.windowToken, 0)
         card.animate().cancel()
         spot.stop()
-        runCatching { wm.removeView(spot) }
-        runCatching { wm.removeView(window) }
+        park()
+        host.removeAllViews()
+        spotHost.removeAllViews()
         onLeader?.invoke(null)
         areaColumn.setEmpty()
         areaSpot.setEmpty()
@@ -712,7 +760,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
             spotParams.x = (x.toInt() - pad).coerceIn(margin, max(margin, screen.x - spot.boxWidth - margin)) - halo
             spotParams.y = (y.toInt() - pad).coerceIn(margin, max(margin, top - spot.boxHeight - margin)) - halo
         }
-        if (attach) wm.updateViewLayout(spot, spotParams)
+        if (attach) wm.updateViewLayout(spotHost, spotParams)
         placed()
     }
 
@@ -781,7 +829,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         }
         card.layoutParams = lp
         if (attach && isOpen) {
-            wm.updateViewLayout(root, rootParams)
+            wm.updateViewLayout(host, rootParams)
             refreshSpot()
         }
     }
@@ -831,6 +879,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     }
 
     companion object {
+        private const val PARKED = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         /** The bar's letter sizes (dp on screen): for labels, for headings, for titles. */
         val SIZES_DP = floatArrayOf(28f, 44f, 68f)
 

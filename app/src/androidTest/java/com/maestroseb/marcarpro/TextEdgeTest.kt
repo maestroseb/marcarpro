@@ -32,6 +32,7 @@ class TextEdgeTest {
         inst.runOnMainSync {
             if (typed.isNotEmpty()) (TextEditor::class.java.getDeclaredField("field").apply { isAccessible = true }.get(ed) as EditText).append(typed)
             ed.finish(commit = true)
+            ed.undock()
         }
         return draft
     }
