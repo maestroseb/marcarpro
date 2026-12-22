@@ -25,6 +25,7 @@ internal class QuietControls(
         private set
     private var own = SystemClock.uptimeMillis()
     private var used = 0L
+    private var wasHeld = false
 
     /** How far they are gone: 0 in full, 1 faint. */
     private var gone = 0f
@@ -49,7 +50,9 @@ internal class QuietControls(
 
     /** Something changed by itself: if they must stay now, they show. */
     fun sync() {
-        if (faint && held()) wake()
+        if (!faint) return
+        // (Else as faint as they go now: the orb is drawn paler in use of the screen.)
+        if (held()) wake() else if (anim?.isRunning != true) show()
     }
 
     /** [listener] on a control, which a touch also wakes. */
@@ -72,7 +75,10 @@ internal class QuietControls(
 
     private fun look() {
         if (faint) return
-        if (held()) {
+        val stay = held()
+        // (Once more after what held them ends: they stay a while from then.)
+        if (stay || wasHeld) {
+            wasHeld = stay
             own = SystemClock.uptimeMillis()
             lookIn(STAY_MS)
             return
@@ -95,10 +101,14 @@ internal class QuietControls(
             interpolator = AccelerateDecelerateInterpolator()
             addUpdateListener {
                 gone = it.animatedValue as Float
-                for ((v, least) in views()) blend(v, 1f + (least - 1f) * gone)
+                show()
             }
             start()
         }
+    }
+
+    private fun show() {
+        for ((v, least) in views()) blend(v, 1f + (least - 1f) * gone)
     }
 
     // Apart from the view's own alpha, which its animations use (a quick colour popping out).

@@ -141,9 +141,13 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     private var wasWorking = false
     private var ownTouch = false
     private var toolTouch = false
+    private var nearAt = 0L
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) ownTouch = false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            ownTouch = false
+            wasWorking = working // a selection may have gone without a touch here
+        }
         val taken = super.dispatchTouchEvent(e)
         val over = e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL
         toolTouch = taken && !ownTouch && !over
@@ -155,7 +159,11 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     }
 
     override fun dispatchHoverEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_HOVER_ENTER) onWorking?.invoke()
+        val pen = e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
+        if (pen && e.eventTime - nearAt > HOVER_EVERY_MS) {
+            nearAt = e.eventTime
+            onWorking?.invoke()
+        }
         return super.dispatchHoverEvent(e)
     }
 
@@ -3741,6 +3749,9 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     // endregion
 
     private companion object {
+        /** A pen in the air is told of this often at most. */
+        private const val HOVER_EVERY_MS = 100L
+
         // A page scroll glides over the time since the previous report, within these bounds.
         private const val GLIDE_MIN_MS = 60L
         private const val GLIDE_MAX_MS = 250L

@@ -1196,14 +1196,16 @@ class OverlayService : Service() {
         val rows = ink.ruling()?.takeIf { period > 0f && abs(it.period - period) < 1f }
         val index = if (period > 0f) -1 else TextEditor.SIZES_DP.indexOfFirst { dp(it) == size }
         // An older text on the ruling had its wrapped lines cut by line breaks: they go, so it wraps again.
-        val words = ink.unbaked(s) ?: s.text.orEmpty()
-        startTyping(x, y, words, s.color, size, index, period, rows?.let { it::lineNear }, s.textFont, rows?.let { it::letterSize }, s.runs, ink.textWrapOnScreen(s))
+        val whole = ink.unbaked(s)
+        val words = whole ?: s.text.orEmpty()
+        val turned = abs(s.points[1].y - s.points[0].y) > 0.01f || s.points[1].x < s.points[0].x
+        startTyping(x, y, words, s.color, size, index, period, rows?.let { it::lineNear }, s.textFont, rows?.let { it::letterSize }, s.runs, ink.textWrapOnScreen(s), turned, whole != null)
     }
 
     private fun startTyping(
         tapX: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f,
         snap: ((Float) -> Float)? = null, font: Int = -1, letterSize: ((Int) -> Float)? = null,
-        runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+        runs: List<TextRun> = emptyList(), wrap: Float = 0f, turned: Boolean = false, joined: Boolean = false,
     ) {
         lastActivity = SystemClock.uptimeMillis()
         hidePalette()
@@ -1214,7 +1216,7 @@ class OverlayService : Service() {
         panel?.frontUsbToAndroid()
         // Right by the edge there would be room for a couple of letters: a new text starts a little before.
         val x = if (text.isEmpty()) kotlin.math.min(tapX, wm.screenSize().x - dp(24f) - 4 * size).coerceAtLeast(0f) else tapX
-        textEditor().open(x, y, text, color, size, sizeIndex, period, snap, font, letterSize, runs, wrap, canvas?.zoomedIn == true)
+        textEditor().open(x, y, text, color, size, sizeIndex, period, snap, font, letterSize, runs, wrap, canvas?.zoomedIn == true, turned, joined)
     }
 
     private fun onTextDone(d: TextEditor.Draft?) {

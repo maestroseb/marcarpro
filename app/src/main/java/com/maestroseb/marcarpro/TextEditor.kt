@@ -174,7 +174,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private val prefs = Prefs(context)
 
     /** What was typed: [text] goes with its top left corner at ([x], [y]) on screen. */
-    class Draft(
+    data class Draft(
         val text: String, val color: Int, val size: Float, val sizeIndex: Int, val x: Float, val y: Float, val period: Float = 0f, val font: Int = -1,
         /** Letters in bold, italic or their own ink (none: all plain), and how wide the lines go on screen (0: no wrapping). */
         val runs: List<TextRun> = emptyList(), val wrap: Float = 0f,
@@ -244,14 +244,17 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     private var pending = 0
     private var runsNow: List<TextRun>? = null
 
-    // How wide the lines go (screen px), as the box's handle left it (0: not set: no wrapping, or on
-    // the ruling as far as the screen's right edge).
+    // How wide the lines go (screen px), as the box's handle left it (0: not set, as far as the
+    // screen's right edge).
     private var boxW = 0f
 
     // A text opened again that already ran past the screen's edge: its lines stay as they are until
     // it is written in or moved, and all along if the board is zoomed in.
     private var loose = false
     private var zoomed = false
+
+    // As it was when opened again (null: a new text).
+    private var before: Draft? = null
 
     // The box's edges on screen (the spot's window has a margin around it for the handles).
     private val halo get() = spot.halo.toInt()
@@ -301,7 +304,10 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     @SuppressLint("ClickableViewAccessibility")
     fun open(
         x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f, snap: ((Float) -> Float)? = null, font: Int = -1,
-        letterSize: ((Int) -> Float)? = null, runs: List<TextRun> = emptyList(), wrap: Float = 0f, zoomed: Boolean = false,
+        letterSize: ((Int) -> Float)? = null, runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+        // The board is zoomed in: its lines aren't cut to what shows now. Turned: nor are its, which don't
+        // go to the right edge. Joined: the breaks of an older version went, so it wraps.
+        zoomed: Boolean = false, turned: Boolean = false, joined: Boolean = false,
     ) {
         if (isOpen) return
         styles.load(runs, text.length)
@@ -317,8 +323,8 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         this.letterSize = letterSize.takeIf { period > 0f }
         this.size = size
         this.sizeIndex = sizeIndex
-        this.zoomed = zoomed
-        loose = text.isNotEmpty() && TextBody(context, text, size, period, wrap, this.font, runs).width > room() + 1f
+        this.zoomed = zoomed || turned
+        loose = text.isNotEmpty() && !joined && (turned || TextBody(context, text, size, period, wrap, this.font, runs).width > room() + 1f)
         // A text being corrected stays where it is (it is on its row already, or the teacher put it elsewhere).
         if (text.isEmpty()) onRow()
         looseY = this.y
@@ -500,6 +506,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
                 arrange()
             }
         }
+        before = if (text.isEmpty()) null else draft()
         layOutField()
         refreshSpot(attach = false)
         arrange(attach = false)
@@ -513,12 +520,17 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         card.animate().alpha(1f).translationY(0f).setDuration(RISE_MS).setInterpolator(EASE).withLayer().start()
     }
 
+    private fun draft(): Draft {
+        // The words as typed: where its lines wrap is the width saved with them, not line breaks.
+        val words = field.text.toString().trimEnd()
+        return Draft(words, color, size, sizeIndex, x, y, period, font, styles.runs(words.length), keptWrap(words))
+    }
+
     /** Ends the typing, keeping what was typed or not. */
     fun finish(commit: Boolean) {
         val window = root ?: return
-        // The words as typed: where its lines wrap is the width saved with them, not line breaks.
-        val words = field.text.toString().trimEnd()
-        val draft = if (commit) Draft(words, color, size, sizeIndex, x, y, period, font, styles.runs(words.length), keptWrap(words)) else null
+        // Opened and closed with nothing changed, it stays just as it was.
+        val draft = if (commit) draft().takeIf { it != before } else null
         root = null
         imm.hideSoftInputFromWindow(field.windowToken, 0)
         card.animate().cancel()
