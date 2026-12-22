@@ -133,6 +133,32 @@ class AnnotationView(context: Context) : ViewGroup(context) {
     /** Tells the host when this window gets (or loses) the keyboard focus. */
     var onFocus: ((Boolean) -> Unit)? = null
 
+    /** The teacher begins or ends something on the ink (not a touch for the app below), or the pen comes near. */
+    var onWorking: (() -> Unit)? = null
+
+    /** Someone is writing, rubbing out, moving a tool of the case or has something selected. */
+    val working get() = inking.isNotEmpty() || erasing.isNotEmpty() || selection.isNotEmpty() || toolTouch
+    private var wasWorking = false
+    private var ownTouch = false
+    private var toolTouch = false
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) ownTouch = false
+        val taken = super.dispatchTouchEvent(e)
+        val over = e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL
+        toolTouch = taken && !ownTouch && !over
+        if (working != wasWorking) {
+            wasWorking = working
+            onWorking?.invoke()
+        }
+        return taken
+    }
+
+    override fun dispatchHoverEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_HOVER_ENTER) onWorking?.invoke()
+        return super.dispatchHoverEvent(e)
+    }
+
     /** When false the view only displays ink; the service also makes its window untouchable. */
     var annotating = false
         set(value) {
@@ -2017,6 +2043,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
 
     @android.annotation.SuppressLint("ClickableViewAccessibility") // performClick() is called from handle()
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        ownTouch = true
         // Ink still gliding after a page scroll lands at once: a touch maps through the camera.
         if (e.actionMasked == MotionEvent.ACTION_DOWN) endGlide()
         if (!annotating) return false

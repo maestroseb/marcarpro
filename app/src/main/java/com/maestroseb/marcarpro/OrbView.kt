@@ -969,7 +969,7 @@ internal class OrbButton(context: Context) : View(context) {
         val r = dp(OrbStyle.ORB_RADIUS_DP)
         // Fingers on the screen (cursor) or pupils writing with them: the pen steps back.
         val faded = using || (pupilsBadge && pupilsOn)
-        val layer = if (faded) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), 140) else -1
+        val layer = if (faded) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (255 * USING_ALPHA).toInt()) else -1
         Chrome.shade(fill, dp(10f), dp(4f))
         canvas.drawCircle(cx, cy, r, fill)
         rim.color = ColorUtils.blendARGB(Color.WHITE, 0xD9FFFFFF.toInt(), Chrome.dark)
@@ -1038,7 +1038,10 @@ internal class OrbButton(context: Context) : View(context) {
 
     override fun performClick(): Boolean = super.performClick()
 
-    private companion object {
+    companion object {
+        /** How strong the orb is drawn while the screen is in use or pupils write. */
+        const val USING_ALPHA = 0.55f
+
         const val SQRT2 = 1.41421356f
 
         /** Badge centre from the orb centre, in dp: it overlaps the orb's rim. */

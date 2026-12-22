@@ -245,6 +245,9 @@ class OverlayService : Service() {
     private var paletteTool = Tool.PEN
     private val paletteAnchor = Point()
 
+    /** The controls go faint while the screen is used and not written on. */
+    private val quiet = QuietControls(handler, ::quietViews, ::quietHeld)
+
     // Starts "using the screen" (the cursor): the panel is switched on for many things besides writing.
     private var paused = true
 
@@ -365,8 +368,15 @@ class OverlayService : Service() {
             contentDescription = getString(R.string.canvas_description)
             fingerDraws = !(prefs.stylusSeen || hasStylusHardware())
             onStylusDetected = { prefs.stylusSeen = true }
-            onPassThroughTap = { x, y -> relayTap(x, y) }
-            onPassThroughDrag = { xs, ys, ms -> relayDrag(xs, ys, ms) }
+            onPassThroughTap = { x, y ->
+                quiet.screenUsed()
+                relayTap(x, y)
+            }
+            onPassThroughDrag = { xs, ys, ms ->
+                quiet.screenUsed()
+                relayDrag(xs, ys, ms)
+            }
+            onWorking = { quiet.wake() }
             onInkShown = { refresh() }
             onMessage = { toast(it) }
             onPasteRequest = { x, y, copiedAt -> pasteFromClipboard(x, y, copiedAt) }
@@ -389,7 +399,10 @@ class OverlayService : Service() {
             else if (pkg !in PASSING_WINDOWS) frontAppChanged(TouchRelayService.instance?.frontApp() ?: pkg)
         }
         TouchRelayService.onFrontApp = ::frontAppChanged
-        TouchRelayService.onScrolled = { key, dx, dy -> boards[key]?.let { canvas?.scrollBoard(it, dx.toFloat(), dy.toFloat()) } }
+        TouchRelayService.onScrolled = { key, dx, dy ->
+            quiet.screenUsed()
+            boards[key]?.let { canvas?.scrollBoard(it, dx.toFloat(), dy.toFloat()) }
+        }
         io.execute(::forgetOldPages)
         ink.listener = AnnotationView.Listener {
             lastActivity = SystemClock.uptimeMillis()
@@ -434,7 +447,7 @@ class OverlayService : Service() {
         trashFloater = trashF
         trashF.attach(prefs.position(TRASH_POSITION, Point(screen.x - dpi(TRASH_RIGHT_DP), dpi(TRASH_TOP_DP))))
         reserve(PanelTouch.AREA_TRASH, trashF)
-        trash.setOnTouchListener(FloatGestures(trashF, CLEAR_HOLD_MS,
+        trash.setOnTouchListener(quiet.waking(FloatGestures(trashF, CLEAR_HOLD_MS,
             onTap = { toast(R.string.clear_hold) },
             onLongPress = ::clearAll,
             onPressChanged = { pressing -> trash.hold(pressing, CLEAR_HOLD_MS) },
@@ -442,7 +455,7 @@ class OverlayService : Service() {
                 prefs.savePosition(TRASH_POSITION, x, y)
                 reserve(PanelTouch.AREA_TRASH, trashF)
             },
-        ))
+        )))
 
         // 2b. Clock: only with the whiteboard; at first just left of the share button, then wherever dropped.
         var clockF: Floater? = null
@@ -558,7 +571,7 @@ class OverlayService : Service() {
         orbMirrored = orbF.cx < screen.x / 2
         orb.setMirrored(orbMirrored, animate = false)
         reserve(PanelTouch.AREA_ORB, orbF)
-        orb.setOnTouchListener(FloatGestures(orbF, UNDO_HOLD_MS,
+        orb.setOnTouchListener(quiet.waking(FloatGestures(orbF, UNDO_HOLD_MS,
             // The cursor badge switches writing ↔ using the screen; while in use, the orb brings the pen back.
             // The colour dot opens the colours right there (or press it and slide onto one).
             onTap = {
@@ -608,12 +621,13 @@ class OverlayService : Service() {
                     updateQuick()
                 }
             },
-        ))
+        )))
 
         // 4b. The quick colours: the last ones used, next to the orb, one tap away.
         repeat(Prefs.QUICK_COUNT) { i ->
             val v = QuickColorView(this)
             v.setOnClickListener { onQuickColor(i) }
+            v.setOnTouchListener(quiet.waking())
             // Narrower than the gap between two dots: windows that overlapped sent a tap on the
             // edge of one dot to its neighbour.
             val q = Floater(wm, v, dpi(QUICK_WINDOW_DP), core = dpi(QUICK_WINDOW_DP / 2))
@@ -632,13 +646,13 @@ class OverlayService : Service() {
         whiteFloater = whiteF
         whiteF.attach(prefs.position("whiteboard", Point(screen.x - dpi(56f), screen.y - dpi(150f))))
         reserve(PanelTouch.AREA_WHITEBOARD, whiteF)
-        white.setOnTouchListener(FloatGestures(whiteF,
+        white.setOnTouchListener(quiet.waking(FloatGestures(whiteF,
             onTap = { if (white.downOnBadge) startCrop() else toggleWhiteboard() },
             onDragEnd = { x, y, _ ->
                 prefs.savePosition("whiteboard", x, y)
                 reserve(PanelTouch.AREA_WHITEBOARD, whiteF)
             },
-        ))
+        )))
 
         // 5b. Screen lock: a full-screen shield that eats every touch (on top of everything added so
         // far) and the padlock above it, the only thing that answers. Both GONE until locked.
@@ -707,6 +721,7 @@ class OverlayService : Service() {
         prefs.tool = start
         applyInk()
         applyCanvasWindow()
+        quiet.wake()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -739,6 +754,7 @@ class OverlayService : Service() {
         driveRun?.cancelled = true
         TouchRelayService.onConnected = null
         handler.removeCallbacksAndMessages(null)
+        quiet.stop()
         panel?.onSourceChanged = null
         windowsListener?.stop()
         windowsListener = null
@@ -3113,7 +3129,21 @@ class OverlayService : Service() {
             o.away = if (whiteboard && !paused) setOf(RingToggle.PUPILS.name) else emptySet()
         }
         updateQuick()
+        quiet.sync()
     }
+
+    /** The orb is drawn paler already in use of the screen: it goes down less, to end as faint. */
+    private fun quietViews(): List<Pair<View, Float>> = buildList {
+        orbButton?.let { add(it to if (paused) QuietControls.FAINT / OrbButton.USING_ALPHA else QuietControls.FAINT) }
+        trashFloater?.let { add(it.view to QuietControls.FAINT) }
+        whiteFloater?.let { add(it.view to QuietControls.FAINT) }
+        for (q in quickFloaters) add(q.view to QuietControls.FAINT)
+    }
+
+    private fun quietHeld(): Boolean =
+        whiteboard || (!paused && prefs.fingerMode == FingerMode.WRITE) || locked || cropping || panelCropping ||
+            orbDragging || paletteShown || orbit?.isOpen == true || colorRing?.isOpen == true ||
+            textEditor?.isOpen == true || canvas?.working == true
 
     // region Screen lock
 
