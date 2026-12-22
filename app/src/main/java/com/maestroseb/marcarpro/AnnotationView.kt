@@ -3547,8 +3547,7 @@ class AnnotationView(context: Context) : ViewGroup(context) {
         invalidateLayer(s.bounds)
         val index = strokes.indexOf(s)
         val before = textOnScreen(s)
-        // (An older text on the ruling has no width, and the editor always reports one there.)
-        val sameWrap = abs(wrap - s.wrap * zoom) < 0.5f || (s.wrap == 0f && period > 0f)
+        val sameWrap = abs(wrap - s.wrap * zoom) < 0.5f
         val same = text == (unbaked(s) ?: s.text) && color == s.color && size == before[2] && x == before[0] && y == before[1] &&
             TextFonts.resolve(font, period) == s.textFont && runs == s.runs && sameWrap
         if (text == null || index < 0 || same) return
@@ -3579,6 +3578,8 @@ class AnnotationView(context: Context) : ViewGroup(context) {
 
     /** How wide [s]'s lines go on screen (0: they don't wrap). */
     fun textWrapOnScreen(s: Stroke) = s.wrap * zoom
+
+    val zoomedIn get() = zoom > 1.01f
 
     /**
      * [s]'s words with the line breaks an older version added where its lines wrapped taken out, so it

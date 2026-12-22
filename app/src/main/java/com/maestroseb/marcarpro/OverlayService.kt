@@ -719,6 +719,8 @@ class OverlayService : Service() {
         val start = prefs.tool.takeIf { it != Tool.ERASER } ?: Tool.PEN
         ink.tool = start
         prefs.tool = start
+        // The pen always starts with its fine tip.
+        prefs.setSizeFor(Tool.PEN, 0)
         applyInk()
         applyCanvasWindow()
         quiet.wake()
@@ -1199,7 +1201,7 @@ class OverlayService : Service() {
     }
 
     private fun startTyping(
-        x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f,
+        tapX: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f,
         snap: ((Float) -> Float)? = null, font: Int = -1, letterSize: ((Int) -> Float)? = null,
         runs: List<TextRun> = emptyList(), wrap: Float = 0f,
     ) {
@@ -1210,7 +1212,9 @@ class OverlayService : Service() {
         canvas?.typing = true
         // Over the PC the panel gives the front USB keyboard to Windows; while typing, to us.
         panel?.frontUsbToAndroid()
-        textEditor().open(x, y, text, color, size, sizeIndex, period, snap, font, letterSize, runs, wrap)
+        // Right by the edge there would be room for a couple of letters: a new text starts a little before.
+        val x = if (text.isEmpty()) kotlin.math.min(tapX, wm.screenSize().x - dp(24f) - 4 * size).coerceAtLeast(0f) else tapX
+        textEditor().open(x, y, text, color, size, sizeIndex, period, snap, font, letterSize, runs, wrap, canvas?.zoomedIn == true)
     }
 
     private fun onTextDone(d: TextEditor.Draft?) {

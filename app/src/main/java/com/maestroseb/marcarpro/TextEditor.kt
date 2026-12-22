@@ -248,6 +248,11 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     // the ruling as far as the screen's right edge).
     private var boxW = 0f
 
+    // A text opened again that already ran past the screen's edge: its lines stay as they are until
+    // it is written in or moved, and all along if the board is zoomed in.
+    private var loose = false
+    private var zoomed = false
+
     // The box's edges on screen (the spot's window has a margin around it for the handles).
     private val halo get() = spot.halo.toInt()
     private val boxLeft get() = spotParams.x + halo
@@ -296,7 +301,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
     @SuppressLint("ClickableViewAccessibility")
     fun open(
         x: Float, y: Float, text: String, color: Int, size: Float, sizeIndex: Int, period: Float = 0f, snap: ((Float) -> Float)? = null, font: Int = -1,
-        letterSize: ((Int) -> Float)? = null, runs: List<TextRun> = emptyList(), wrap: Float = 0f,
+        letterSize: ((Int) -> Float)? = null, runs: List<TextRun> = emptyList(), wrap: Float = 0f, zoomed: Boolean = false,
     ) {
         if (isOpen) return
         styles.load(runs, text.length)
@@ -312,6 +317,8 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         this.letterSize = letterSize.takeIf { period > 0f }
         this.size = size
         this.sizeIndex = sizeIndex
+        this.zoomed = zoomed
+        loose = text.isNotEmpty() && TextBody(context, text, size, period, wrap, this.font, runs).width > room() + 1f
         // A text being corrected stays where it is (it is on its row already, or the teacher put it elsewhere).
         if (text.isEmpty()) onRow()
         looseY = this.y
@@ -350,6 +357,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
                 }
 
                 override fun afterTextChanged(s: Editable?) {
+                    loose = loose && this@TextEditor.zoomed
                     refreshSpot()
                     styleKeys()
                 }
@@ -471,12 +479,16 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
             }
             onWidth = { rawX ->
                 // The handle follows the finger: the box's right side is where it is.
+                loose = false
                 boxW = max(rawX - boxLeft - 2 * pad, this@TextEditor.size * 2f)
                 // (arrange() moves the spot's window as its last step.)
                 refreshSpot(attach = false)
                 arrange()
             }
             onDrag = { dx, dy ->
+                // Lines that went as far as the edge still do wherever it goes.
+                if (abs(boxW - room()) < 2f) boxW = 0f
+                loose = loose && this@TextEditor.zoomed
                 this@TextEditor.x = spotParams.x + halo + pad + dx
                 this@TextEditor.y = spotParams.y + halo + pad + dy
                 if (this@TextEditor.snap != null) {
@@ -506,7 +518,7 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         val window = root ?: return
         // The words as typed: where its lines wrap is the width saved with them, not line breaks.
         val words = field.text.toString().trimEnd()
-        val draft = if (commit) Draft(words, color, size, sizeIndex, x, y, period, font, styles.runs(words.length), wrap()) else null
+        val draft = if (commit) Draft(words, color, size, sizeIndex, x, y, period, font, styles.runs(words.length), keptWrap(words)) else null
         root = null
         imm.hideSoftInputFromWindow(field.windowToken, 0)
         card.animate().cancel()
@@ -536,12 +548,24 @@ internal class TextEditor(context: Context, private val wm: WindowManager) {
         y = row(y + first) - first
     }
 
-    // How wide the lines go: the box's handle, if used; else on the ruling as far as the screen's
-    // right edge, and elsewhere no wrapping (0).
+    // How far the lines can go before the screen's right edge.
+    private fun room() = max(screen.x - x - dp(WRAP_MARGIN_DP), size * 2f)
+
+    // How wide the lines go: as the box's handle left them, if used, but never past the screen's
+    // right edge (0: no wrapping, only a [loose] text that had none).
     private fun wrap(): Float = when {
-        boxW > 0f -> max(boxW, size * 2f)
-        period > 0f -> max(screen.x - x - dp(WRAP_MARGIN_DP), size * 2f)
-        else -> 0f
+        loose -> if (boxW > 0f) max(boxW, size * 2f) else 0f
+        boxW > 0f -> min(max(boxW, size * 2f), room())
+        else -> room()
+    }
+
+    // The width to keep with [words]: none if it isn't the teacher's and no line needed it, so that
+    // moved elsewhere they take the room there is.
+    private fun keptWrap(words: String): Float {
+        val w = wrap()
+        if (boxW > 0f || w <= 0f) return w
+        val lines = TextBody(context, words, size, period, w, font, styles.runs(words.length)).layout.lineCount
+        return if (lines > words.count { it == '\n' } + 1) w else 0f
     }
 
     private fun runs() = runsNow ?: styles.runs(field.length()).also { runsNow = it }
